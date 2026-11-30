@@ -58,7 +58,7 @@ BullRun is an institutional-grade, original fintech platform inspired by the cle
 - **Caching & Limiting**: [Redis](https://redis.io/) (via `redis.asyncio` with in-memory resilient fallback)
 - **Protobuf**: Google `protobuf>=4.25.0` for Upstox Feed V3 binary frame decoding
 - **Authentication**: JWT (Access Token + Refresh Token architecture), [Passlib](https://passlib.readthedocs.io/) & [Bcrypt](https://pypi.org/project/bcrypt/)
-- **Testing**: [pytest](https://docs.pytest.org/) (25 tests passing), `pytest-asyncio`, `httpx`, `aiosqlite`
+- **Testing**: [pytest](https://docs.pytest.org/) (120 passed, 1 skipped integration test), `pytest-asyncio`, `httpx`, `aiosqlite`
 
 ---
 
@@ -155,19 +155,29 @@ The paper trading engine operates with strict financial guardrails:
 ## ⚡ Quick Start: Local Setup
 
 ### 1. Prerequisites
+- **Java 21 (JDK 21)** & **Apache Maven 3.9+** (for `java-security-service` and `java-gui-client`)
+- **PostgreSQL 15+** (or Neon PostgreSQL) / **MySQL 8.0** (schema script in `database/`)
 - **Python 3.11+**
 - **Node.js 18+ & npm**
-- **Docker & Docker Compose** (for local PostgreSQL & Redis)
+- **Docker & Docker Compose** (optional, for local PostgreSQL & Redis)
 
 ### 2. Configure Environment Variables
-Copy `.env.example` into `.env`:
+Copy `.env.example` into `.env` (and for standalone Java runs, copy `java-security-service/.env.example` to `java-security-service/.env` or `java-security-service/db.properties`):
 ```bash
 cp .env.example .env
+cp java-security-service/.env.example java-security-service/.env
 ```
 
-### 3. Start Database & Redis
+### 3. Start Database & Import Schema
 ```bash
+# Option A: Start local PostgreSQL & Redis via Docker
 docker compose up -d postgres redis
+
+# Option B: Import PostgreSQL security_events schema directly
+psql -U <your_db_username> -d <your_db_name> -f database/security_events_postgresql.sql
+
+# Option C: Import standalone MySQL 8.0 reference schema
+mysql -u <your_mysql_user> -p < database/bullrun_schema.sql
 ```
 
 ### 4. Run Backend & Migrations
@@ -213,45 +223,25 @@ BullRun includes an automated test suite verifying Upstox integration, normalize
 ```bash
 cd backend
 .\.venv\Scripts\pytest -v
-```
-
-Test Results:
-```
-tests/test_auth.py::test_password_hashing PASSED                         [  3%]
-tests/test_auth.py::test_user_registration PASSED                        [  7%]
-tests/test_auth.py::test_duplicate_registration_fails PASSED             [ 11%]
-tests/test_auth.py::test_login_success_and_failure PASSED                [ 15%]
-tests/test_auth.py::test_refresh_token_flow PASSED                       [ 19%]
-tests/test_auth.py::test_me_endpoint PASSED                              [ 23%]
-tests/test_health.py::test_health_endpoints PASSED                       [ 26%]
-tests/test_isolation.py::test_user_watchlist_isolation PASSED            [ 30%]
-tests/test_market_data.py::test_quote_normalization PASSED               [ 34%]
-tests/test_market_data.py::test_candle_normalization PASSED              [ 38%]
-tests/test_market_data.py::test_instrument_service_resolution PASSED     [ 42%]
-tests/test_market_data.py::test_quote_service_caching_and_retrieval PASSED [ 46%]
-tests/test_market_data.py::test_market_api_endpoints PASSED              [ 50%]
-tests/test_models.py::test_models_relationships PASSED                   [ 53%]
-tests/test_paper_trading.py::test_charge_engine_calculation PASSED       [ 57%]
-tests/test_paper_trading.py::test_paper_market_buy_and_sell_flow PASSED  [ 61%]
-tests/test_paper_trading.py::test_insufficient_funds_rejected PASSED     [ 65%]
-tests/test_paper_trading.py::test_insufficient_holdings_rejected PASSED  [ 69%]
-tests/test_paper_trading.py::test_limit_order_margin_lock_and_cancellation PASSED [ 73%]
-tests/test_paper_trading.py::test_portfolio_summary_endpoint PASSED      [ 76%]
-tests/test_rbac.py::test_admin_metrics_authorized PASSED                 [ 80%]
-tests/test_rbac.py::test_admin_metrics_forbidden_for_trader PASSED       [ 84%]
-tests/test_rbac.py::test_admin_metrics_unauthenticated PASSED            [ 88%]
-tests/test_upstox_integration.py::test_live_upstox_provider_integration SKIPPED [ 92%]
-tests/test_wallet.py::test_wallet_creation_on_registration PASSED        [ 96%]
-tests/test_wallet.py::test_financial_decimal_precision PASSED            [100%]
-
-======================= 25 passed, 1 skipped in 13.04s ========================
+# Result: 120 passed, 1 skipped in backend test suite
 ```
 
 Frontend Verification:
 ```bash
 cd frontend
-npm run build
-# Result: 15/15 pages successfully compiled and optimized with 0 TypeScript/lint errors.
+npm run typecheck && npm run build
+# Result: 25/25 routes compiled with 0 TypeScript errors.
+```
+
+Java Microservice & Desktop GUI Verification:
+```bash
+# Run Java Security & Analytics Service tests (65 JUnit 5 tests)
+cd java-security-service
+mvn -B clean test
+
+# Run JavaFX Desktop Client tests (4 JUnit 5 tests)
+cd ../java-gui-client
+mvn -B clean test
 ```
 
 ---
@@ -282,16 +272,20 @@ BullRun integrates a dedicated high-performance **Java 21 Microservice** (`java-
 - **Multithreading & Synchronization**: Bounded `ThreadPoolTaskExecutor` (core: 4, max: 16, queue: 100) running concurrent computations with `CompletableFuture.allOf()`; thread-safe metrics tracking via `ConcurrentHashMap` and `AtomicLong` in [`ConcurrentAnalyticsTracker`](file:///a:/stock%20market%20platform/java-security-service/src/main/java/com/bullrun/security/service/analytics/ConcurrentAnalyticsTracker.java).
 - **Direct JDBC with PreparedStatement**: PostgreSQL JDBC driver, `try-with-resources`, parameterized SQL operations, and transaction integrity via [`SecurityEventJdbcDaoImpl`](file:///a:/stock%20market%20platform/java-security-service/src/main/java/com/bullrun/security/repository/jdbc/SecurityEventJdbcDaoImpl.java) and [`JdbcDemoController`](file:///a:/stock%20market%20platform/java-security-service/src/main/java/com/bullrun/security/controller/JdbcDemoController.java).
 - **Jakarta HttpServlet Integration**: Dedicated servlet [`BullrunDemoServlet`](file:///a:/stock%20market%20platform/java-security-service/src/main/java/com/bullrun/security/servlet/BullrunDemoServlet.java) registered at `/demo/servlet/*` with embedded Tomcat container routing.
-- **JavaFX Native Desktop Terminal**: Standalone desktop application [`BullrunGuiApp`](file:///a:/stock%20market%20platform/java-gui-client/src/main/java/com/bullrun/gui/BullrunGuiApp.java) with multi-tab dashboard, real-time analytics views, risk meters, and direct JDBC test trigger controls.
+- **JavaFX Native Desktop Terminal**: Standalone desktop application [`BullrunGuiApp`](file:///a:/stock%20market%20platform/java-gui-client/src/main/java/com/bullrun/gui/BullrunGuiApp.java) with multi-tab dashboard, real-time analytics views, risk meters, direct JDBC test triggers, and SHA-256 verified CSV audit export.
+- **Innovation Features (Tamper-Evident Export & Structured Tracing)**:
+  - **SHA-256 Verified CSV Audit & Portfolio Exports**: [`AuditReportExportService`](file:///a:/stock%20market%20platform/java-security-service/src/main/java/com/bullrun/security/service/AuditReportExportService.java) exports RFC-4180 CSV reports with spreadsheet formula-injection sanitization (`=`, `+`, `-`, `@`) and cryptographic `X-Audit-Integrity-SHA256` / `X-Portfolio-Integrity-SHA256` verification headers.
+  - **Request Correlation & SLF4J MDC Logging**: [`RequestCorrelationFilter`](file:///a:/stock%20market%20platform/java-security-service/src/main/java/com/bullrun/security/security/RequestCorrelationFilter.java) attaches `X-Request-Id` to every response and populates SLF4J `MDC` context with request latency metrics.
 
 ### 2. Environment Variables
-Configure in `java-security-service/src/main/resources/application.properties` or environment:
+Configure in `java-security-service/.env` or `java-security-service/db.properties` (see `.env.example` / `db.properties.example`):
 ```env
-PORT=8081
-SPRING_DATASOURCE_URL=jdbc:postgresql://ep-silent-wave-a19e2777-pooler.ap-southeast-1.aws.neon.tech/neondb?sslmode=require
-SPRING_DATASOURCE_USERNAME=neondb_owner
+SERVER_PORT=8081
+SPRING_DATASOURCE_URL=jdbc:postgresql://localhost:5432/bullrun
+SPRING_DATASOURCE_USERNAME=your_db_username
 SPRING_DATASOURCE_PASSWORD=your_db_password
-JWT_SECRET=your-256-bit-secret-key-here
+JWT_SECRET=replace_with_a_strong_256_bit_random_secret_at_least_32_characters
+CORS_ALLOWED_ORIGINS=http://localhost:3000,http://127.0.0.1:3000,http://localhost:8000
 ```
 
 ### 3. Quick Run Commands
@@ -304,22 +298,23 @@ mvn spring-boot:run
 
 #### B. Run Automated Java Test Suites
 ```bash
-# Test java-security-service (41 tests: OOP, Collections, Concurrency, JDBC, Servlet)
+# Test java-security-service (65 tests: Security, RBAC, Validation, JDBC DAO, Servlet, OOP, Concurrency, CSV Export)
 cd java-security-service
-mvn test
+mvn -B clean test
 
-# Test java-gui-client (3 tests: JavaFX Client, API deserialization, error states)
+# Test java-gui-client (4 tests: JavaFX Client, Async HTTP, CSV Export, Error Recovery)
 cd ../java-gui-client
-mvn test
+mvn -B clean test
 ```
 
-#### C. Launch JavaFX Desktop Client
+#### C. Package & Launch JavaFX Desktop Client
 ```bash
 cd java-gui-client
-mvn clean javafx:run
+mvn -B clean package
+mvn javafx:run
 ```
 
-#### D. Verify Direct JDBC Demonstration
+#### D. Verify Direct JDBC & Innovation CSV Export
 ```bash
 # Create Security Event via direct JDBC PreparedStatement
 curl -X POST http://localhost:8081/api/java/demo/jdbc/events \
@@ -328,12 +323,15 @@ curl -X POST http://localhost:8081/api/java/demo/jdbc/events \
 
 # Query all Security Events via direct JDBC
 curl http://localhost:8081/api/java/demo/jdbc/events
+
+# Export SHA-256 verified CSV audit report (inspect X-Audit-Integrity-SHA256 header)
+curl -i http://localhost:8081/api/java/demo/jdbc/events/export
 ```
 
-#### E. Verify Jakarta HttpServlet
+#### E. Verify Jakarta HttpServlet (with HttpSession & X-Request-Id)
 ```bash
-# Query BullrunDemoServlet health check
-curl http://localhost:8081/demo/servlet/health
+# Query BullrunDemoServlet health check (keep cookies to verify HttpSession visitCount increments)
+curl -i -c cookies.txt -b cookies.txt http://localhost:8081/demo/servlet/health
 ```
 
 ### 4. Detailed Evaluation Documentation

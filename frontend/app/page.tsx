@@ -1,16 +1,28 @@
 "use client";
 
-import React from "react";
+import React, { useState } from "react";
 import Link from "next/link";
-import Image from "next/image";
 
 export default function LandingPage() {
+  const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
+
   return (
     <div className="min-h-screen flex flex-col bg-surface text-on-surface select-none">
       {/* Navigation Header */}
-      <header className="fixed top-0 left-0 right-0 h-16 bg-surface-container-lowest/90 backdrop-blur-xl shadow-[0_1px_8px_rgba(0,0,0,0.04)] z-50 flex items-center justify-between px-space-lg lg:px-space-xl border-b border-outline-variant/20">
-        <div className="flex items-center gap-space-lg">
-          <Link href="/" className="flex items-center gap-2.5">
+      <header className="fixed top-0 left-0 right-0 h-16 bg-surface-container-lowest/90 backdrop-blur-xl shadow-[0_1px_8px_rgba(0,0,0,0.04)] z-50 flex items-center justify-between px-4 sm:px-space-lg lg:px-space-xl border-b border-outline-variant/20">
+        <div className="flex items-center gap-3 lg:gap-space-lg">
+          <button
+            type="button"
+            onClick={() => setMobileMenuOpen((prev) => !prev)}
+            className="xl:hidden p-2 -ml-1 rounded-lg text-on-surface-variant hover:text-on-surface hover:bg-surface-container transition-colors"
+            aria-label="Toggle navigation menu"
+            aria-expanded={mobileMenuOpen}
+          >
+            <span className="material-symbols-outlined text-[22px]">
+              {mobileMenuOpen ? "close" : "menu"}
+            </span>
+          </button>
+          <Link href="/" className="flex items-center gap-2.5 shrink-0">
             <div className="w-8 h-8 rounded-lg bg-primary text-on-primary flex items-center justify-center font-bold text-label-md">
               BR
             </div>
@@ -19,50 +31,84 @@ export default function LandingPage() {
           <nav className="hidden xl:flex items-center gap-space-xs ml-space-lg">
             <Link
               href="/dashboard"
-              className="px-space-md py-space-xs text-body-md text-on-surface-variant hover:text-on-surface hover:bg-surface-container rounded-lg transition-colors font-medium"
+              className="px-space-md py-space-xs text-body-md text-on-surface-variant hover:text-on-surface hover:bg-surface-container rounded-lg transition-colors font-medium whitespace-nowrap"
             >
               Dashboard
             </Link>
             <Link
               href="/explore"
-              className="px-space-md py-space-xs text-body-md text-on-surface-variant hover:text-on-surface hover:bg-surface-container rounded-lg transition-colors font-medium"
+              className="px-space-md py-space-xs text-body-md text-on-surface-variant hover:text-on-surface hover:bg-surface-container rounded-lg transition-colors font-medium whitespace-nowrap"
             >
               Explore Markets
             </Link>
             <Link
               href="/terminal"
-              className="px-space-md py-space-xs text-body-md text-on-surface-variant hover:text-on-surface hover:bg-surface-container rounded-lg transition-colors font-medium"
+              className="px-space-md py-space-xs text-body-md text-on-surface-variant hover:text-on-surface hover:bg-surface-container rounded-lg transition-colors font-medium whitespace-nowrap"
             >
               Trading Terminal
             </Link>
             <Link
               href="/option-chain"
-              className="px-space-md py-space-xs text-body-md text-on-surface-variant hover:text-on-surface hover:bg-surface-container rounded-lg transition-colors font-medium"
+              className="px-space-md py-space-xs text-body-md text-on-surface-variant hover:text-on-surface hover:bg-surface-container rounded-lg transition-colors font-medium whitespace-nowrap"
             >
               Option Chain
             </Link>
           </nav>
         </div>
 
-        <div className="flex items-center gap-space-sm">
-          <div className="hidden sm:flex items-center gap-space-xs px-space-sm py-space-xs bg-tertiary-container/10 rounded-full text-tertiary text-label-sm font-medium">
+        <div className="flex items-center gap-2 sm:gap-space-sm shrink-0">
+          <div className="hidden md:flex items-center gap-space-xs px-space-sm py-space-xs bg-tertiary-container/10 rounded-full text-tertiary text-label-sm font-medium whitespace-nowrap">
             <span className="w-2 h-2 rounded-full bg-tertiary animate-pulse"></span>
             <span>LIVE NSE &amp; BSE</span>
           </div>
           <Link
             href="/login"
-            className="px-space-md py-space-xs text-label-md font-medium text-on-surface hover:bg-surface-container rounded-lg transition-colors"
+            className="px-3 sm:px-space-md py-space-xs text-label-md font-medium text-on-surface hover:bg-surface-container rounded-lg transition-colors whitespace-nowrap"
           >
             Sign In
           </Link>
           <Link
-            href="/login"
-            className="px-space-md py-space-xs bg-primary hover:bg-primary/90 text-on-primary text-label-md font-semibold rounded-lg transition-colors shadow-sm"
+            href="/register"
+            className="px-3 sm:px-space-md py-space-xs bg-primary hover:bg-primary/90 text-on-primary text-label-md font-semibold rounded-lg transition-colors shadow-sm whitespace-nowrap text-xs sm:text-sm"
           >
             Open Free Account
           </Link>
         </div>
       </header>
+
+      {/* Mobile / Tablet Navigation Drawer */}
+      {mobileMenuOpen && (
+        <div className="xl:hidden fixed top-16 left-0 right-0 z-40 bg-surface-container-lowest/95 backdrop-blur-xl border-b border-outline-variant/20 shadow-lg px-4 py-3 flex flex-col gap-1">
+          <Link
+            href="/dashboard"
+            onClick={() => setMobileMenuOpen(false)}
+            className="px-3 py-2.5 rounded-lg text-sm font-medium text-on-surface hover:bg-surface-container transition-colors"
+          >
+            Dashboard
+          </Link>
+          <Link
+            href="/explore"
+            onClick={() => setMobileMenuOpen(false)}
+            className="px-3 py-2.5 rounded-lg text-sm font-medium text-on-surface hover:bg-surface-container transition-colors"
+          >
+            Explore Markets
+          </Link>
+          <Link
+            href="/terminal"
+            onClick={() => setMobileMenuOpen(false)}
+            className="px-3 py-2.5 rounded-lg text-sm font-medium text-on-surface hover:bg-surface-container transition-colors"
+          >
+            Trading Terminal
+          </Link>
+          <Link
+            href="/option-chain"
+            onClick={() => setMobileMenuOpen(false)}
+            className="px-3 py-2.5 rounded-lg text-sm font-medium text-on-surface hover:bg-surface-container transition-colors"
+          >
+            Option Chain
+          </Link>
+        </div>
+      )}
 
       {/* Hero Section */}
       <main className="flex-1 pt-16">

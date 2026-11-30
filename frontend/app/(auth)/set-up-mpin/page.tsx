@@ -1,8 +1,9 @@
 "use client";
 
-import React, { useState, useRef } from "react";
+import React, { useState, useRef, useEffect } from "react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
+import { apiRequest } from "@/lib/api-client";
 
 export default function SetUpMpinPage() {
   const router = useRouter();
@@ -10,17 +11,48 @@ export default function SetUpMpinPage() {
   const [mpin, setMpin] = useState<string[]>(["", "", "", "", "", ""]);
   const [confirmMpin, setConfirmMpin] = useState<string[]>(["", "", "", "", "", ""]);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
+  const [isSubmitting, setIsSubmitting] = useState(false);
   const [isSuccess, setIsSuccess] = useState(false);
 
   const mpinRefs = useRef<(HTMLInputElement | null)[]>([]);
   const confirmMpinRefs = useRef<(HTMLInputElement | null)[]>([]);
+  const redirectTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+  useEffect(() => {
+    return () => {
+      if (redirectTimerRef.current) {
+        clearTimeout(redirectTimerRef.current);
+      }
+    };
+  }, []);
 
   const handleInputChange = (
     value: string,
     index: number,
     isConfirm: boolean
   ) => {
-    const digit = value.replace(/\D/g, "").slice(-1);
+    const digits = value.replace(/\D/g, "");
+    if (digits.length > 1) {
+      const nextArr = [...(isConfirm ? confirmMpin : mpin)];
+      digits
+        .slice(0, 6 - index)
+        .split("")
+        .forEach((d, offset) => {
+          nextArr[index + offset] = d;
+        });
+      if (isConfirm) {
+        setConfirmMpin(nextArr);
+        const focusIdx = Math.min(5, index + digits.length);
+        confirmMpinRefs.current[focusIdx]?.focus();
+      } else {
+        setMpin(nextArr);
+        const focusIdx = Math.min(5, index + digits.length);
+        mpinRefs.current[focusIdx]?.focus();
+      }
+      return;
+    }
+
+    const digit = digits.slice(-1);
     if (isConfirm) {
       const copy = [...confirmMpin];
       copy[index] = digit;
@@ -56,7 +88,7 @@ export default function SetUpMpinPage() {
     }
   };
 
-  const handleSubmit = (e: React.FormEvent) => {
+  const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     setErrorMessage(null);
 
@@ -78,14 +110,30 @@ export default function SetUpMpinPage() {
       return;
     }
 
-    if (typeof window !== "undefined") {
-      localStorage.setItem("bullrun_mpin_configured", "true");
-    }
+    setIsSubmitting(true);
+    try {
+      await apiRequest("/api/v1/auth/mpin/setup", {
+        method: "POST",
+        body: { mpin: mpinStr },
+      });
 
-    setIsSuccess(true);
-    setTimeout(() => {
-      router.push("/dashboard");
-    }, 1200);
+      if (typeof window !== "undefined") {
+        localStorage.setItem("bullrun_mpin_configured", "true");
+      }
+
+      setIsSuccess(true);
+      redirectTimerRef.current = setTimeout(() => {
+        router.push("/dashboard");
+      }, 1200);
+    } catch (err: any) {
+      if (err?.code === "HTTP_401" || err?.code === "AUTHENTICATION_FAILED") {
+        setErrorMessage("Please sign in to your account before configuring a 6-digit MPIN.");
+      } else {
+        setErrorMessage(err?.message || "Failed to save MPIN on server. Please try again.");
+      }
+    } finally {
+      setIsSubmitting(false);
+    }
   };
 
   return (
@@ -178,7 +226,7 @@ export default function SetUpMpinPage() {
                 <label className="block font-label-md text-on-surface font-medium mb-space-sm">
                   Enter 6-Digit MPIN
                 </label>
-                <div className="flex gap-space-sm justify-between">
+                <div className="flex gap-1.5 sm:gap-space-sm justify-between">
                   {mpin.map((val, idx) => (
                     <input
                       key={`mpin-${idx}`}
@@ -187,11 +235,11 @@ export default function SetUpMpinPage() {
                       }}
                       type="password"
                       inputMode="numeric"
-                      maxLength={1}
+                      aria-label={`MPIN digit ${idx + 1}`}
                       value={val}
                       onChange={(e) => handleInputChange(e.target.value, idx, false)}
                       onKeyDown={(e) => handleKeyDown(e, idx, false)}
-                      className="w-12 h-12 text-center text-headline-md font-semibold bg-surface-container-low rounded-lg focus:outline-none focus:ring-2 focus:ring-primary text-on-surface transition-all border border-outline-variant/30"
+                      className="w-10 h-11 sm:w-12 sm:h-12 text-center text-headline-md font-semibold bg-surface-container-low rounded-lg focus:outline-none focus:ring-2 focus:ring-primary text-on-surface transition-all border border-outline-variant/30"
                       required
                     />
                   ))}
@@ -203,7 +251,7 @@ export default function SetUpMpinPage() {
                 <label className="block font-label-md text-on-surface font-medium mb-space-sm">
                   Confirm 6-Digit MPIN
                 </label>
-                <div className="flex gap-space-sm justify-between">
+                <div className="flex gap-1.5 sm:gap-space-sm justify-between">
                   {confirmMpin.map((val, idx) => (
                     <input
                       key={`confirm-${idx}`}
@@ -212,11 +260,11 @@ export default function SetUpMpinPage() {
                       }}
                       type="password"
                       inputMode="numeric"
-                      maxLength={1}
+                      aria-label={`Confirm MPIN digit ${idx + 1}`}
                       value={val}
                       onChange={(e) => handleInputChange(e.target.value, idx, true)}
                       onKeyDown={(e) => handleKeyDown(e, idx, true)}
-                      className="w-12 h-12 text-center text-headline-md font-semibold bg-surface-container-low rounded-lg focus:outline-none focus:ring-2 focus:ring-primary text-on-surface transition-all border border-outline-variant/30"
+                      className="w-10 h-11 sm:w-12 sm:h-12 text-center text-headline-md font-semibold bg-surface-container-low rounded-lg focus:outline-none focus:ring-2 focus:ring-primary text-on-surface transition-all border border-outline-variant/30"
                       required
                     />
                   ))}
@@ -231,12 +279,22 @@ export default function SetUpMpinPage() {
 
               {/* Action Button */}
               <button
-                className="w-full py-space-md bg-primary text-on-primary font-label-md font-semibold rounded-lg shadow-sm hover:bg-primary/90 transition-colors flex items-center justify-center gap-space-sm"
+                className="w-full py-space-md bg-primary text-on-primary font-label-md font-semibold rounded-lg shadow-sm hover:bg-primary/90 transition-colors flex items-center justify-center gap-space-sm disabled:opacity-60"
                 type="submit"
+                disabled={isSubmitting || isSuccess}
               >
-                <span>Secure &amp; Proceed to Dashboard</span>
+                <span>{isSubmitting ? "Saving MPIN..." : "Secure & Proceed to Dashboard"}</span>
                 <span className="material-symbols-outlined text-[18px]">arrow_forward</span>
               </button>
+
+              <div className="text-center">
+                <Link
+                  href="/profile"
+                  className="text-xs font-medium text-on-surface-variant hover:text-primary transition-colors"
+                >
+                  Back to Profile &amp; Security
+                </Link>
+              </div>
             </form>
 
             {/* Security Reassurance Footnote */}

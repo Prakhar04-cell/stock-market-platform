@@ -34,27 +34,41 @@ export default function PositionsPage() {
   // Square off all confirmation state
   const [squareOffConfirmOpen, setSquareOffConfirmOpen] = useState(false);
   const [isSquaringOff, setIsSquaringOff] = useState(false);
+  const [actionError, setActionError] = useState<string | null>(null);
+  const [walletMargin, setWalletMargin] = useState<{ locked: number; available: number } | null>(null);
 
   // Trade modal state
   const [orderModalStock, setOrderModalStock] = useState<{
     symbol: string;
     stockId: string;
     side: "BUY" | "SELL";
+    quantity?: number;
   } | null>(null);
 
   // Fetch Positions in background with instant cache preservation
   const loadPositions = useCallback(async (force = false) => {
     setIsRefreshing(true);
     try {
-      const data = await fetchPositionsWithCache(force);
-      setPositions(data);
-      const prices: Record<string, number> = {};
-      data.forEach((p) => {
-        if (p.current_price) {
-          prices[p.symbol.toUpperCase()] = Number(p.current_price);
-        }
-      });
-      setLivePrices((prev) => ({ ...prev, ...prices }));
+      const [data, walRes] = await Promise.allSettled([
+        fetchPositionsWithCache(force),
+        apiRequest<{ available_balance?: number | string; locked_balance?: number | string }>("/api/v1/wallet"),
+      ]);
+      if (data.status === "fulfilled" && data.value) {
+        setPositions(data.value);
+        const prices: Record<string, number> = {};
+        data.value.forEach((p) => {
+          if (p.current_price) {
+            prices[p.symbol.toUpperCase()] = Number(p.current_price);
+          }
+        });
+        setLivePrices((prev) => ({ ...prev, ...prices }));
+      }
+      if (walRes.status === "fulfilled" && walRes.value) {
+        setWalletMargin({
+          available: Number(walRes.value.available_balance ?? 0),
+          locked: Number(walRes.value.locked_balance ?? 0),
+        });
+      }
     } catch {
       // Preserve existing cached positions if network fails
     } finally {
@@ -69,7 +83,7 @@ export default function PositionsPage() {
 
   // WebSocket Live Updates
   useMarketWebSocket("", (update: WsPriceUpdate) => {
-    if (update.symbol && update.ltp) {
+    if (update.symbol && update.ltp && Number(update.ltp) > 0) {
       const sym = update.symbol.toUpperCase();
       const val = Number(update.ltp);
       setLivePrices((prev) => ({ ...prev, [sym]: val }));
@@ -111,23 +125,16 @@ export default function PositionsPage() {
   // Handle Square Off All
   const handleSquareOffAll = async () => {
     setIsSquaringOff(true);
+    setActionError(null);
     try {
       await apiRequest("/api/v1/positions/square-off-all", { method: "POST" });
       await loadPositions(true);
-    } catch {
-      // Optimistically mark all open positions as closed and update cache immediately
-      setPositions((prev) => {
-        const updated: PositionItem[] = prev.map((p) =>
-          p.status === "OPEN"
-            ? { ...p, status: "CLOSED", realized_pnl: p.unrealized_pnl || 0 }
-            : p
-        );
-        saveCachedPositions(updated);
-        return updated;
-      });
+      setSquareOffConfirmOpen(false);
+    } catch (err: any) {
+      setActionError(err?.message || "Failed to square off open positions. Verify market prices or active session.");
+      setSquareOffConfirmOpen(false);
     } finally {
       setIsSquaringOff(false);
-      setSquareOffConfirmOpen(false);
     }
   };
 
@@ -176,6 +183,7 @@ export default function PositionsPage() {
           </div>
           <div className="flex items-center gap-space-sm flex-wrap">
             <button
+              type="button"
               onClick={exportReport}
               className="px-space-md py-space-sm bg-surface-container hover:bg-surface-container-high text-on-surface text-label-md rounded-lg transition-colors flex items-center gap-space-xs shadow-sm"
             >
@@ -183,6 +191,7 @@ export default function PositionsPage() {
               <span>Export Report</span>
             </button>
             <button
+              type="button"
               disabled={openPositions.length === 0}
               onClick={() => setSquareOffConfirmOpen(true)}
               className="px-space-md py-space-sm bg-primary hover:bg-primary/90 disabled:opacity-50 disabled:cursor-not-allowed text-on-primary text-label-md rounded-lg transition-colors flex items-center gap-space-xs shadow-sm"
@@ -192,6 +201,15 @@ export default function PositionsPage() {
             </button>
           </div>
         </div>
+
+        {actionError && (
+          <div className="mt-4 px-4 py-2.5 rounded-lg bg-error-container text-on-error-container text-xs font-medium flex items-center justify-between">
+            <span>{actionError}</span>
+            <button type="button" onClick={() => setActionError(null)} className="underline ml-3">
+              Dismiss
+            </button>
+          </div>
+        )}
 
         {/* 4 Summary Banner Cards */}
         <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-space-md mt-space-lg">
@@ -269,7 +287,9 @@ export default function PositionsPage() {
             <span className="text-body-sm text-secondary font-medium">Margin Used / Available</span>
             <div className="flex items-baseline gap-space-sm mt-space-md">
               <span className="font-headline-md text-on-surface font-tabular-data font-semibold">
-                ₹4.8L / ₹15.2L
+                {walletMargin
+                  ? `${formatCompactINR(walletMargin.locked)} / ${formatCompactINR(walletMargin.available)}`
+                  : "—"}
               </span>
             </div>
           </div>
@@ -396,7 +416,15 @@ export default function PositionsPage() {
                     const ltp = livePrices[pos.symbol.toUpperCase()] ?? pos.current_price ?? pos.entry_price;
                     const diff = pos.side === "BUY" ? ltp - pos.entry_price : pos.entry_price - ltp;
                     const pnl = pos.status === "OPEN" ? diff * pos.quantity : pos.realized_pnl ?? 0;
-                    const pnlPct = pos.entry_price > 0 ? (diff / pos.entry_price) * 100 : 0;
+                    const posCost = pos.entry_price * pos.quantity;
+                    const pnlPct =
+                      pos.status === "OPEN"
+                        ? pos.entry_price > 0
+                          ? (diff / pos.entry_price) * 100
+                          : 0
+                        : posCost > 0
+                        ? (pnl / posCost) * 100
+                        : 0;
                     const isPositive = pnl >= 0;
 
                     return (
@@ -462,11 +490,13 @@ export default function PositionsPage() {
                             {pos.status === "OPEN" ? (
                               <>
                                 <button
+                                  type="button"
                                   onClick={() =>
                                     setOrderModalStock({
                                       symbol: pos.symbol,
                                       stockId: pos.symbol,
                                       side: pos.side === "BUY" ? "SELL" : "BUY",
+                                      quantity: Math.max(1, Math.round(pos.quantity)),
                                     })
                                   }
                                   className="px-space-sm py-1 bg-surface-container hover:bg-surface-container-highest text-on-surface text-label-sm rounded transition-colors font-medium"
@@ -474,6 +504,7 @@ export default function PositionsPage() {
                                   Square Off
                                 </button>
                                 <button
+                                  type="button"
                                   onClick={() =>
                                     setOrderModalStock({
                                       symbol: pos.symbol,
@@ -562,6 +593,7 @@ export default function PositionsPage() {
           symbol={orderModalStock.symbol}
           stockId={orderModalStock.stockId}
           initialSide={orderModalStock.side}
+          initialQuantity={orderModalStock.quantity}
           onOrderPlaced={() => loadPositions(true)}
         />
       )}

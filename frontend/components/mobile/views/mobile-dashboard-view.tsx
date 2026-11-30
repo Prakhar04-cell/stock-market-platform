@@ -115,12 +115,19 @@ export function MobileDashboardView({
             {userInitial}
           </div>
           <div>
-            <p className="text-body-sm text-on-surface-variant font-body-md">Good morning,</p>
+            <p className="text-body-sm text-on-surface-variant font-body-md">
+              {new Date().getHours() < 12
+                ? "Good morning,"
+                : new Date().getHours() < 17
+                ? "Good afternoon,"
+                : "Good evening,"}
+            </p>
             <h1 className="text-headline-md text-on-surface font-semibold">{firstName}</h1>
           </div>
         </div>
         <div className="flex items-center gap-space-sm">
           <button
+            type="button"
             onClick={onAddFunds}
             className="px-3 py-1.5 rounded-full bg-surface-container-high text-on-surface text-body-sm font-label-md flex items-center gap-1 hover:bg-surface-variant active:scale-95 transition-all shadow-xs"
           >

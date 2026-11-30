@@ -1,5 +1,5 @@
 from datetime import datetime
-from typing import Any, List, Optional
+from typing import Any, Dict, List, Optional
 from pydantic import BaseModel, ConfigDict, EmailStr, Field, field_validator
 
 
@@ -12,7 +12,41 @@ class ProfileBase(BaseModel):
 
 class ProfileResponse(ProfileBase):
     user_id: str
+    mpin_configured: bool = False
+    two_factor_enabled: bool = False
+    notification_preferences: Dict[str, Any] = {}
+    trading_preferences: Dict[str, Any] = {}
     model_config = ConfigDict(from_attributes=True)
+
+
+class ProfileUpdateRequest(BaseModel):
+    first_name: Optional[str] = Field(None, max_length=100)
+    last_name: Optional[str] = Field(None, max_length=100)
+    phone: Optional[str] = Field(None, max_length=20)
+    two_factor_enabled: Optional[bool] = None
+    notification_preferences: Optional[Dict[str, Any]] = None
+    trading_preferences: Optional[Dict[str, Any]] = None
+
+
+class ChangePasswordRequest(BaseModel):
+    current_password: str = Field(..., min_length=1)
+    new_password: str = Field(..., min_length=8, description="Minimum 8 characters required")
+
+
+class MpinSetupRequest(BaseModel):
+    mpin: str = Field(..., pattern=r"^\d{6}$", description="6-digit numeric MPIN")
+
+
+class MpinLoginRequest(BaseModel):
+    email: EmailStr
+    mpin: str = Field(..., pattern=r"^\d{6}$", description="6-digit numeric MPIN")
+
+    @field_validator("email", mode="before")
+    @classmethod
+    def normalize_email(cls, v: Any) -> Any:
+        if isinstance(v, str):
+            return v.strip().lower()
+        return v
 
 
 class UserRegister(BaseModel):
@@ -72,6 +106,7 @@ class GoogleAuthRequest(BaseModel):
 class GoogleAuthUrlResponse(BaseModel):
     url: str
     state: str
+    configured: bool = True
 
 
 

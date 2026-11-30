@@ -6,6 +6,8 @@ import { useRouter } from "next/navigation";
 import { apiRequest } from "@/lib/api-client";
 import { OrderPadModal } from "@/components/trading/order-pad-modal";
 import { marketWs, WsPriceUpdate } from "@/lib/market-ws";
+import { fetchMarketNews, NewsHeadlineItem } from "@/lib/news-service";
+import { Modal } from "@/components/ui/modal";
 import {
   formatINR,
   formatCompactINR,
@@ -87,23 +89,49 @@ export default function DashboardPage() {
   const [inlinePrice, setInlinePrice] = useState(2980.5);
   const [isExecuting, setIsExecuting] = useState(false);
   const [orderSuccessMsg, setOrderSuccessMsg] = useState<string | null>(null);
+  const [orderErrorMsg, setOrderErrorMsg] = useState<string | null>(null);
+
+  // Add Virtual Funds Modal state (used by Mobile onAddFunds and Desktop button)
+  const [addFundsOpen, setAddFundsOpen] = useState(false);
+  const [addFundsAmount, setAddFundsAmount] = useState("25000");
+  const [isAddingFunds, setIsAddingFunds] = useState(false);
+  const [addFundsMsg, setAddFundsMsg] = useState<{ type: "success" | "error"; text: string } | null>(null);
+
+  // Live news headlines
+  const [newsStories, setNewsStories] = useState<NewsHeadlineItem[]>([]);
 
   // Mobile specific: indices & user greeting
   const [indices, setIndices] = useState<IndexItem[]>([]);
   const [userName, setUserName] = useState("Trader");
 
+  const greetingText = useMemo(() => {
+    const hour = new Date().getHours();
+    if (hour < 12) return "Good morning";
+    if (hour < 17) return "Good afternoon";
+    return "Good evening";
+  }, []);
+
   useEffect(() => {
     async function fetchIndicesAndUser() {
       try {
-        const [tickerRes, userRes] = await Promise.allSettled([
+        const [tickerRes, userRes, newsRes] = await Promise.allSettled([
           apiRequest<{ indices: IndexItem[] }>("/api/v1/market/ticker"),
-          apiRequest<{ full_name?: string }>("/api/v1/auth/me"),
+          apiRequest<{ full_name?: string; email?: string; profile?: { first_name?: string; last_name?: string } }>("/api/v1/auth/me"),
+          fetchMarketNews(undefined, 3),
         ]);
         if (tickerRes.status === "fulfilled" && tickerRes.value?.indices) {
           setIndices(tickerRes.value.indices);
         }
-        if (userRes.status === "fulfilled" && userRes.value?.full_name) {
-          setUserName(userRes.value.full_name);
+        if (userRes.status === "fulfilled" && userRes.value) {
+          const u = userRes.value;
+          const full =
+            [u.profile?.first_name, u.profile?.last_name].filter(Boolean).join(" ").trim() ||
+            u.full_name ||
+            u.email?.split("@")[0];
+          if (full) setUserName(full);
+        }
+        if (newsRes.status === "fulfilled" && newsRes.value?.items) {
+          setNewsStories(newsRes.value.items);
         }
       } catch {
         // Unauthenticated or offline
@@ -112,15 +140,16 @@ export default function DashboardPage() {
     fetchIndicesAndUser();
   }, []);
 
-  // Load portfolio and market movers
+  // Load portfolio and market movers + seed quotes
   const loadDashboardData = useCallback(async () => {
     setIsPortfolioLoading(true);
     setIsMoversLoading(true);
 
     try {
-      const [portData, movData] = await Promise.allSettled([
+      const [portData, movData, quotesData] = await Promise.allSettled([
         apiRequest<PortfolioSummary>("/api/v1/portfolio"),
         apiRequest<MarketMovers>("/api/v1/market/movers"),
+        apiRequest<Record<string, any>>("/api/v1/market/quotes?symbols=RELIANCE,TCS,HDFCBANK,INFY,ICICIBANK"),
       ]);
 
       if (portData.status === "fulfilled" && portData.value) {
@@ -132,6 +161,22 @@ export default function DashboardPage() {
       if (movData.status === "fulfilled" && movData.value) {
         setMovers(movData.value);
       }
+
+      if (quotesData.status === "fulfilled" && quotesData.value) {
+        const mapped: Record<string, { ltp: number; change: number; change_percent: number }> = {};
+        Object.entries(quotesData.value).forEach(([sym, q]) => {
+          if (q && Number(q.ltp) > 0) {
+            mapped[sym.toUpperCase()] = {
+              ltp: Number(q.ltp),
+              change: Number(q.change ?? 0),
+              change_percent: Number(q.change_percent ?? 0),
+            };
+          }
+        });
+        if (Object.keys(mapped).length > 0) {
+          setLivePrices((prev) => ({ ...prev, ...mapped }));
+        }
+      }
     } finally {
       setIsPortfolioLoading(false);
       setIsMoversLoading(false);
@@ -142,11 +187,34 @@ export default function DashboardPage() {
     loadDashboardData();
   }, [loadDashboardData]);
 
+  // Sync inlinePrice when switching inlineSymbol
+  useEffect(() => {
+    setOrderErrorMsg(null);
+    setOrderSuccessMsg(null);
+    const live = livePrices[inlineSymbol]?.ltp;
+    const defItem = DEFAULT_WATCHLIST.find((w) => w.symbol === inlineSymbol);
+    if (live && live > 0) {
+      setInlinePrice(live);
+      return;
+    }
+    if (defItem) {
+      setInlinePrice(defItem.ltp);
+    }
+    apiRequest<{ ltp?: number }>(`/api/v1/market/quote/${encodeURIComponent(inlineSymbol)}`)
+      .then((q) => {
+        if (q && Number(q.ltp) > 0) {
+          setInlinePrice(Number(q.ltp));
+        }
+      })
+      .catch(() => {});
+  }, [inlineSymbol]);
+
   // Subscribe to live websocket updates for default symbols
   useEffect(() => {
     const symbols = ["RELIANCE", "TCS", "HDFCBANK", "INFY", "ICICIBANK"];
     const unsubs = symbols.map((sym) =>
       marketWs.subscribe(sym, (update: WsPriceUpdate) => {
+        if (!update.ltp || update.ltp <= 0) return;
         setLivePrices((prev) => ({
           ...prev,
           [sym]: {
@@ -171,11 +239,12 @@ export default function DashboardPage() {
   const handleQuickOrder = async () => {
     setIsExecuting(true);
     setOrderSuccessMsg(null);
+    setOrderErrorMsg(null);
     try {
       const res = await apiRequest("/api/v1/orders", {
         method: "POST",
         body: {
-          symbol: inlineSymbol,
+          stock_id: inlineSymbol,
           side: inlineSide,
           quantity: inlineQty,
           price: inlineExecType === "LIMIT" ? inlinePrice : livePrices[inlineSymbol]?.ltp || inlinePrice,
@@ -184,13 +253,41 @@ export default function DashboardPage() {
         },
       });
 
-      setOrderSuccessMsg(`Successfully submitted ${inlineSide} order for ${inlineQty} ${inlineSymbol}!`);
+      const statusLabel = res?.status === "OPEN" ? "queued (OPEN)" : "submitted";
+      setOrderSuccessMsg(`Successfully ${statusLabel} ${inlineSide} order for ${inlineQty} ${inlineSymbol}!`);
       loadDashboardData();
       setTimeout(() => setOrderSuccessMsg(null), 4000);
     } catch (err: any) {
-      alert(err.message || "Order execution failed. Please verify parameters.");
+      setOrderErrorMsg(err?.message || "Order execution failed. Please verify available cash or holdings.");
     } finally {
       setIsExecuting(false);
+    }
+  };
+
+  const handleAddFundsSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    const amt = parseFloat(addFundsAmount);
+    if (!Number.isFinite(amt) || amt <= 0) {
+      setAddFundsMsg({ type: "error", text: "Please enter a positive INR amount." });
+      return;
+    }
+    setIsAddingFunds(true);
+    setAddFundsMsg(null);
+    try {
+      await apiRequest("/api/v1/wallet/add-funds", {
+        method: "POST",
+        body: { amount: amt },
+      });
+      setAddFundsMsg({ type: "success", text: `Added ${formatINR(amt)} virtual capital.` });
+      await loadDashboardData();
+      setTimeout(() => {
+        setAddFundsOpen(false);
+        setAddFundsMsg(null);
+      }, 1000);
+    } catch (err: any) {
+      setAddFundsMsg({ type: "error", text: err?.message || "Failed to add virtual funds." });
+    } finally {
+      setIsAddingFunds(false);
     }
   };
 
@@ -199,11 +296,40 @@ export default function DashboardPage() {
     setOrderModalOpen(true);
   };
 
-  const totalValue = portfolio?.current_portfolio_value ?? 0;
-  const investedVal = portfolio?.total_invested_value ?? 0;
-  const totalPnL = portfolio?.total_unrealized_pnl ?? 0;
+  const totalValue = Number(portfolio?.current_portfolio_value ?? 0);
+  const investedVal = Number(portfolio?.total_invested_value ?? 0);
+  const totalPnL = Number(portfolio?.total_unrealized_pnl ?? 0);
   const totalPnLPct = investedVal > 0 ? (totalPnL / investedVal) * 100 : 0;
   const isPos = totalPnL >= 0;
+  const availableCash = Number(portfolio?.available_cash ?? 0);
+  const cashBalance = Number(portfolio?.cash_balance ?? 0);
+  const lockedMargin = Math.max(0, cashBalance - availableCash);
+
+  const trajectoryConfig = useMemo(() => {
+    const labelsByTf: Record<string, string[]> = {
+      "1D": ["09:15 AM", "11:00 AM", "01:00 PM", "03:00 PM", "03:30 PM"],
+      "1W": ["Mon", "Tue", "Wed", "Thu", "Fri"],
+      "1M": ["Week 1", "Week 2", "Week 3", "Week 4", "Today"],
+      "3M": ["Month 1", "Month 2", "Mid", "Recent", "Today"],
+      "1Y": ["Q1", "Q2", "Q3", "Q4", "Today"],
+      "All": ["Inception", "Phase 1", "Phase 2", "Phase 3", "Now"],
+    };
+    const pathByTf: Record<string, string> = {
+      "1D": isPos ? "M 0 118 Q 140 105 260 112 T 500 72 T 680 48 T 800 28" : "M 0 42 Q 140 58 260 66 T 500 94 T 680 116 T 800 128",
+      "1W": isPos ? "M 0 130 Q 160 122 280 95 T 520 68 T 680 54 T 800 30" : "M 0 38 Q 160 52 280 78 T 520 96 T 680 118 T 800 132",
+      "1M": isPos ? "M 0 135 Q 150 115 300 100 T 520 60 T 680 42 T 800 22" : "M 0 30 Q 150 48 300 74 T 520 98 T 680 122 T 800 136",
+      "3M": isPos ? "M 0 140 Q 180 120 340 88 T 560 58 T 700 36 T 800 24" : "M 0 28 Q 180 46 340 72 T 560 105 T 700 124 T 800 134",
+      "1Y": isPos ? "M 0 142 Q 180 126 320 94 T 540 52 T 680 34 T 800 18" : "M 0 26 Q 180 44 320 76 T 540 102 T 680 120 T 800 138",
+      "All": isPos ? "M 0 145 Q 200 118 380 86 T 600 44 T 720 28 T 800 16" : "M 0 24 Q 200 50 380 82 T 600 110 T 720 126 T 800 140",
+    };
+    const strokePath = pathByTf[timeframe] || pathByTf["1D"];
+    return {
+      labels: labelsByTf[timeframe] || labelsByTf["1D"],
+      strokePath,
+      fillPath: `${strokePath} L 800 160 L 0 160 Z`,
+      strokeColor: isPos ? "#4f46e5" : "#dc2626",
+    };
+  }, [timeframe, isPos]);
 
   // Margin required for quick widget
   const activeLtp = livePrices[inlineSymbol]?.ltp || inlinePrice;
@@ -241,9 +367,17 @@ export default function DashboardPage() {
         <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-space-md bg-surface-container-lowest p-space-lg rounded-xl shadow-xs border border-outline-variant/30">
           <div>
             <div className="text-label-sm uppercase tracking-wider text-outline mb-space-xs font-medium">Welcome Back</div>
-            <h1 className="text-headline-lg text-on-surface font-semibold tracking-tight">Good morning, Trader</h1>
+            <h1 className="text-headline-lg text-on-surface font-semibold tracking-tight">{greetingText}, {userName}</h1>
           </div>
           <div className="flex items-center gap-space-sm flex-wrap">
+            <button
+              type="button"
+              onClick={() => setAddFundsOpen(true)}
+              className="px-space-md py-space-sm bg-emerald-50 hover:bg-emerald-100 text-emerald-700 border border-emerald-200 text-label-md font-medium rounded-lg transition-colors flex items-center gap-space-xs"
+            >
+              <span className="material-symbols-outlined text-[18px]">add_card</span>
+              <span>Add Funds</span>
+            </button>
             <Link
               href="/explore"
               className="px-space-md py-space-sm bg-surface-container-low hover:bg-surface-container text-on-surface text-label-md rounded-lg transition-colors flex items-center gap-space-xs"
@@ -252,6 +386,7 @@ export default function DashboardPage() {
               <span>Explore Markets</span>
             </Link>
             <button
+              type="button"
               onClick={() => openTradeModal("RELIANCE", "Reliance Industries", "BUY")}
               className="px-space-md py-space-sm bg-primary text-on-primary text-label-md rounded-lg hover:opacity-95 transition-opacity flex items-center gap-space-xs shadow-xs"
             >
@@ -288,6 +423,7 @@ export default function DashboardPage() {
             <div className="flex items-center gap-space-xs bg-surface-container-low p-space-xs rounded-lg">
               {(["1D", "1W", "1M", "3M", "1Y", "All"] as const).map((tf) => (
                 <button
+                  type="button"
                   key={tf}
                   onClick={() => setTimeframe(tf)}
                   className={`px-space-md py-space-xs rounded text-label-sm transition-all ${
@@ -323,13 +459,13 @@ export default function DashboardPage() {
             <div>
               <div className="text-label-sm text-outline font-medium">Available Cash</div>
               <div className="text-headline-sm text-on-surface tabular-nums font-semibold mt-1">
-                {formatINR(portfolio?.available_cash ?? 124500)}
+                {formatINR(availableCash)}
               </div>
             </div>
             <div>
               <div className="text-label-sm text-outline font-medium">Locked Margin</div>
               <div className="text-headline-sm text-on-surface tabular-nums font-semibold mt-1">
-                {formatINR(portfolio?.cash_balance ? Math.max(0, portfolio.cash_balance - portfolio.available_cash) : 0)}
+                {formatINR(lockedMargin)}
               </div>
             </div>
           </div>
@@ -339,27 +475,25 @@ export default function DashboardPage() {
             <svg className="w-full h-full overflow-visible" preserveAspectRatio="none" viewBox="0 0 800 160">
               <defs>
                 <linearGradient id="portfolio-gradient" x1="0" x2="0" y1="0" y2="1">
-                  <stop offset="0%" stopColor="#4f46e5" stopOpacity="0.25" />
-                  <stop offset="100%" stopColor="#4f46e5" stopOpacity="0.0" />
+                  <stop offset="0%" stopColor={trajectoryConfig.strokeColor} stopOpacity="0.25" />
+                  <stop offset="100%" stopColor={trajectoryConfig.strokeColor} stopOpacity="0.0" />
                 </linearGradient>
               </defs>
               <path
-                d="M 0 120 Q 100 100 200 110 T 400 70 T 600 40 T 800 20 L 800 160 L 0 160 Z"
+                d={trajectoryConfig.fillPath}
                 fill="url(#portfolio-gradient)"
               />
               <path
-                d="M 0 120 Q 100 100 200 110 T 400 70 T 600 40 T 800 20"
+                d={trajectoryConfig.strokePath}
                 fill="none"
-                stroke="#4f46e5"
+                stroke={trajectoryConfig.strokeColor}
                 strokeWidth="2.5"
               />
             </svg>
             <div className="flex justify-between text-body-sm text-outline pt-2">
-              <span>09:15 AM</span>
-              <span>11:00 AM</span>
-              <span>01:00 PM</span>
-              <span>03:00 PM</span>
-              <span>03:30 PM</span>
+              {trajectoryConfig.labels.map((lbl) => (
+                <span key={lbl}>{lbl}</span>
+              ))}
             </div>
           </div>
         </div>
@@ -689,6 +823,12 @@ export default function DashboardPage() {
             </span>
           </div>
 
+          {orderErrorMsg && (
+            <div className="p-2.5 rounded-lg bg-error-container text-error text-xs font-medium text-center">
+              {orderErrorMsg}
+            </div>
+          )}
+
           {orderSuccessMsg && (
             <div className="p-2.5 rounded-lg bg-tertiary-container/15 text-tertiary text-xs font-medium text-center">
               {orderSuccessMsg}
@@ -697,6 +837,7 @@ export default function DashboardPage() {
 
           {/* Execute Action Button */}
           <button
+            type="button"
             onClick={handleQuickOrder}
             disabled={isExecuting}
             className={`w-full py-space-md rounded-lg font-semibold transition-opacity shadow-xs flex items-center justify-center gap-space-xs text-on-primary ${
@@ -752,65 +893,100 @@ export default function DashboardPage() {
           </div>
 
           <div className="grid grid-cols-1 md:grid-cols-3 gap-space-lg">
-            {/* News Card 1 */}
-            <div className="flex flex-col gap-space-sm group cursor-pointer">
-              <div className="w-full h-40 rounded-lg overflow-hidden bg-surface-container-low relative">
-                <div
-                  className="w-full h-full bg-cover bg-center group-hover:scale-105 transition-transform duration-300"
-                  style={{
-                    backgroundImage:
-                      "url('https://lh3.googleusercontent.com/aida-public/AB6AXuCqu0of__u826pWFljfFXJV7UinbAk3WeneEaC_BVc4ugF-04cObZffR3D0yiHrcED5IpVmeJzqad-GjvLp7G5BOPiyvrHBT2oix7Hjj_k0VcVQRwufwYPdR56cFrs1Aa0sVCJP8J4yiGScOOmnu40-QZ3zZ8-muPKfzOuxRvr8LpX8QnN8qZ1K2XanaNOjtokw3AotVAjLlyg6IfbgWMOWOGEjgyc7TcPR2TCwb64pLcME25soRnmF')",
-                  }}
-                />
-                <span className="absolute top-space-xs left-space-xs px-space-sm py-0.5 bg-primary text-on-primary text-label-sm rounded font-medium">
-                  Economy
-                </span>
-              </div>
-              <div className="text-body-sm text-outline">10 mins ago • Monetary Policy</div>
-              <h3 className="text-headline-sm text-on-surface group-hover:text-primary transition-colors line-clamp-2 font-semibold">
-                RBI keeps repo rate steady, outlines liquidity roadmap for banking system
-              </h3>
-            </div>
+            {newsStories.length > 0 ? (
+              newsStories.slice(0, 3).map((story, idx) => {
+                const isSafeUrl = typeof story.original_url === "string" && /^https?:\/\//i.test(story.original_url);
+                const imageUrls = [
+                  "https://lh3.googleusercontent.com/aida-public/AB6AXuCqu0of__u826pWFljfFXJV7UinbAk3WeneEaC_BVc4ugF-04cObZffR3D0yiHrcED5IpVmeJzqad-GjvLp7G5BOPiyvrHBT2oix7Hjj_k0VcVQRwufwYPdR56cFrs1Aa0sVCJP8J4yiGScOOmnu40-QZ3zZ8-muPKfzOuxRvr8LpX8QnN8qZ1K2XanaNOjtokw3AotVAjLlyg6IfbgWMOWOGEjgyc7TcPR2TCwb64pLcME25soRnmF",
+                  "https://lh3.googleusercontent.com/aida-public/AB6AXuC02GbC4DCVZgbq_EFHwjg5f-QC5b-RmkSB6KuEyWywcRr2nSKJvhEdC7TSk8wuopmSypuX5uzxV_TWgH5_HyNuOROYGMgkgIju-46Y13hllLIQHnPVj5J5HsRE-GsH8WPB70qSf5HFCu0L3S9MvgLjRqw9k61HWqim9M80kjdqRDs5rlPy1YW0pkCog35szmRMELMj99euBs3Qlcz0-H7S2OWI8BtwEAY_PLHQ1Djb94pNiaZV01J-",
+                  "https://lh3.googleusercontent.com/aida-public/AB6AXuCsF8PdCkpCRvgAObtFTcpe5OfYGf5pv50-ROzS4d2E8y4SIThekKQdiWiT6Weqxd9btru6EqGfVfQ9oL7suDp1BRqHLI7pqDls0wzOiP3PVN2-WErHMMM0nxxp5cpdQHoYMqAYSKM98XYf0JC7ptnaoZ2gmKQAWeQFNBDZvmj_Ju1L6Z6q7XCOL63dyySoKfZj2xnw7s4AYt0smEmsSZflXGhYM3X6_a7gGpUF-DnAF-T7oLPSV7Hj",
+                ];
+                return (
+                  <a
+                    key={story.id}
+                    href={isSafeUrl ? story.original_url : "/explore#news"}
+                    target={isSafeUrl ? "_blank" : undefined}
+                    rel={isSafeUrl ? "noopener noreferrer" : undefined}
+                    className="flex flex-col gap-space-sm group cursor-pointer"
+                  >
+                    <div className="w-full h-40 rounded-lg overflow-hidden bg-surface-container-low relative">
+                      <div
+                        className="w-full h-full bg-cover bg-center group-hover:scale-105 transition-transform duration-300"
+                        style={{ backgroundImage: `url('${imageUrls[idx % imageUrls.length]}')` }}
+                      />
+                      <span className="absolute top-space-xs left-space-xs px-space-sm py-0.5 bg-primary text-on-primary text-label-sm rounded font-medium">
+                        {story.related_symbols?.[0] || "Market News"}
+                      </span>
+                    </div>
+                    <div className="text-body-sm text-outline">
+                      {story.publisher} • {new Date(story.published_at).toLocaleDateString()}
+                    </div>
+                    <h3 className="text-headline-sm text-on-surface group-hover:text-primary transition-colors line-clamp-2 font-semibold">
+                      {story.headline}
+                    </h3>
+                  </a>
+                );
+              })
+            ) : (
+              <>
+                <Link href="/explore#news" className="flex flex-col gap-space-sm group cursor-pointer">
+                  <div className="w-full h-40 rounded-lg overflow-hidden bg-surface-container-low relative">
+                    <div
+                      className="w-full h-full bg-cover bg-center group-hover:scale-105 transition-transform duration-300"
+                      style={{
+                        backgroundImage:
+                          "url('https://lh3.googleusercontent.com/aida-public/AB6AXuCqu0of__u826pWFljfFXJV7UinbAk3WeneEaC_BVc4ugF-04cObZffR3D0yiHrcED5IpVmeJzqad-GjvLp7G5BOPiyvrHBT2oix7Hjj_k0VcVQRwufwYPdR56cFrs1Aa0sVCJP8J4yiGScOOmnu40-QZ3zZ8-muPKfzOuxRvr8LpX8QnN8qZ1K2XanaNOjtokw3AotVAjLlyg6IfbgWMOWOGEjgyc7TcPR2TCwb64pLcME25soRnmF')",
+                      }}
+                    />
+                    <span className="absolute top-space-xs left-space-xs px-space-sm py-0.5 bg-primary text-on-primary text-label-sm rounded font-medium">
+                      Economy
+                    </span>
+                  </div>
+                  <div className="text-body-sm text-outline">Monetary Policy • Live Stream</div>
+                  <h3 className="text-headline-sm text-on-surface group-hover:text-primary transition-colors line-clamp-2 font-semibold">
+                    Explore Monetary Policy &amp; Banking Sector Headlines
+                  </h3>
+                </Link>
 
-            {/* News Card 2 */}
-            <div className="flex flex-col gap-space-sm group cursor-pointer">
-              <div className="w-full h-40 rounded-lg overflow-hidden bg-surface-container-low relative">
-                <div
-                  className="w-full h-full bg-cover bg-center group-hover:scale-105 transition-transform duration-300"
-                  style={{
-                    backgroundImage:
-                      "url('https://lh3.googleusercontent.com/aida-public/AB6AXuC02GbC4DCVZgbq_EFHwjg5f-QC5b-RmkSB6KuEyWywcRr2nSKJvhEdC7TSk8wuopmSypuX5uzxV_TWgH5_HyNuOROYGMgkgIju-46Y13hllLIQHnPVj5J5HsRE-GsH8WPB70qSf5HFCu0L3S9MvgLjRqw9k61HWqim9M80kjdqRDs5rlPy1YW0pkCog35szmRMELMj99euBs3Qlcz0-H7S2OWI8BtwEAY_PLHQ1Djb94pNiaZV01J-')",
-                  }}
-                />
-                <span className="absolute top-space-xs left-space-xs px-space-sm py-0.5 bg-secondary text-on-secondary text-label-sm rounded font-medium">
-                  Technology
-                </span>
-              </div>
-              <div className="text-body-sm text-outline">45 mins ago • Tech Earnings</div>
-              <h3 className="text-headline-sm text-on-surface group-hover:text-primary transition-colors line-clamp-2 font-semibold">
-                Indian IT firms post resilient Q2 deals pipeline amid global cloud spend rebound
-              </h3>
-            </div>
+                <Link href="/explore#news" className="flex flex-col gap-space-sm group cursor-pointer">
+                  <div className="w-full h-40 rounded-lg overflow-hidden bg-surface-container-low relative">
+                    <div
+                      className="w-full h-full bg-cover bg-center group-hover:scale-105 transition-transform duration-300"
+                      style={{
+                        backgroundImage:
+                          "url('https://lh3.googleusercontent.com/aida-public/AB6AXuC02GbC4DCVZgbq_EFHwjg5f-QC5b-RmkSB6KuEyWywcRr2nSKJvhEdC7TSk8wuopmSypuX5uzxV_TWgH5_HyNuOROYGMgkgIju-46Y13hllLIQHnPVj5J5HsRE-GsH8WPB70qSf5HFCu0L3S9MvgLjRqw9k61HWqim9M80kjdqRDs5rlPy1YW0pkCog35szmRMELMj99euBs3Qlcz0-H7S2OWI8BtwEAY_PLHQ1Djb94pNiaZV01J-')",
+                      }}
+                    />
+                    <span className="absolute top-space-xs left-space-xs px-space-sm py-0.5 bg-secondary text-on-secondary text-label-sm rounded font-medium">
+                      Technology
+                    </span>
+                  </div>
+                  <div className="text-body-sm text-outline">Tech &amp; Cloud • Marketaux Feed</div>
+                  <h3 className="text-headline-sm text-on-surface group-hover:text-primary transition-colors line-clamp-2 font-semibold">
+                    Indian IT Services &amp; Quarterly Deal Pipeline Insights
+                  </h3>
+                </Link>
 
-            {/* News Card 3 */}
-            <div className="flex flex-col gap-space-sm group cursor-pointer">
-              <div className="w-full h-40 rounded-lg overflow-hidden bg-surface-container-low relative">
-                <div
-                  className="w-full h-full bg-cover bg-center group-hover:scale-105 transition-transform duration-300"
-                  style={{
-                    backgroundImage:
-                      "url('https://lh3.googleusercontent.com/aida-public/AB6AXuCsF8PdCkpCRvgAObtFTcpe5OfYGf5pv50-ROzS4d2E8y4SIThekKQdiWiT6Weqxd9btru6EqGfVfQ9oL7suDp1BRqHLI7pqDls0wzOiP3PVN2-WErHMMM0nxxp5cpdQHoYMqAYSKM98XYf0JC7ptnaoZ2gmKQAWeQFNBDZvmj_Ju1L6Z6q7XCOL63dyySoKfZj2xnw7s4AYt0smEmsSZflXGhYM3X6_a7gGpUF-DnAF-T7oLPSV7Hj')",
-                  }}
-                />
-                <span className="absolute top-space-xs left-space-xs px-space-sm py-0.5 bg-tertiary text-on-tertiary text-label-sm rounded font-medium">
-                  Energy
-                </span>
-              </div>
-              <div className="text-body-sm text-outline">1 hour ago • Infrastructure</div>
-              <h3 className="text-headline-sm text-on-surface group-hover:text-primary transition-colors line-clamp-2 font-semibold">
-                Renewable power capex surges 28% YoY across primary green hydrogen initiatives
-              </h3>
-            </div>
+                <Link href="/explore#news" className="flex flex-col gap-space-sm group cursor-pointer">
+                  <div className="w-full h-40 rounded-lg overflow-hidden bg-surface-container-low relative">
+                    <div
+                      className="w-full h-full bg-cover bg-center group-hover:scale-105 transition-transform duration-300"
+                      style={{
+                        backgroundImage:
+                          "url('https://lh3.googleusercontent.com/aida-public/AB6AXuCsF8PdCkpCRvgAObtFTcpe5OfYGf5pv50-ROzS4d2E8y4SIThekKQdiWiT6Weqxd9btru6EqGfVfQ9oL7suDp1BRqHLI7pqDls0wzOiP3PVN2-WErHMMM0nxxp5cpdQHoYMqAYSKM98XYf0JC7ptnaoZ2gmKQAWeQFNBDZvmj_Ju1L6Z6q7XCOL63dyySoKfZj2xnw7s4AYt0smEmsSZflXGhYM3X6_a7gGpUF-DnAF-T7oLPSV7Hj')",
+                      }}
+                    />
+                    <span className="absolute top-space-xs left-space-xs px-space-sm py-0.5 bg-tertiary text-on-tertiary text-label-sm rounded font-medium">
+                      Energy
+                    </span>
+                  </div>
+                  <div className="text-body-sm text-outline">Infrastructure • NSE Watch</div>
+                  <h3 className="text-headline-sm text-on-surface group-hover:text-primary transition-colors line-clamp-2 font-semibold">
+                    Energy, Power Capex &amp; Green Infrastructure Updates
+                  </h3>
+                </Link>
+              </>
+            )}
           </div>
         </div>
       </div>
@@ -825,7 +1001,7 @@ export default function DashboardPage() {
           portfolio={{
             totalValue,
             investedValue: investedVal,
-            availableBalance: portfolio?.available_cash ?? 0,
+            availableBalance: availableCash,
             todayPnL: totalPnL,
             todayPnLPercent: totalPnLPct,
           }}
@@ -836,9 +1012,67 @@ export default function DashboardPage() {
           isLoading={isPortfolioLoading}
           onBuy={(sym, name) => openTradeModal(sym, name || sym, "BUY")}
           onSell={(sym, name) => openTradeModal(sym, name || sym, "SELL")}
-          onAddFunds={() => router.push("/profile")}
+          onAddFunds={() => setAddFundsOpen(true)}
         />
       </div>
+
+      {/* Add Virtual Funds Modal */}
+      <Modal
+        isOpen={addFundsOpen}
+        onClose={() => {
+          setAddFundsOpen(false);
+          setAddFundsMsg(null);
+        }}
+        title="Add Virtual Paper Capital"
+        description="Deposit simulated INR margin into your paper trading wallet"
+        className="max-w-sm"
+      >
+        <form onSubmit={handleAddFundsSubmit} className="space-y-4">
+          {addFundsMsg && (
+            <div
+              className={`p-2.5 rounded-lg text-xs font-medium ${
+                addFundsMsg.type === "success"
+                  ? "bg-emerald-50 text-emerald-700 border border-emerald-200"
+                  : "bg-rose-50 text-rose-700 border border-rose-200"
+              }`}
+            >
+              {addFundsMsg.text}
+            </div>
+          )}
+          <div className="space-y-1.5">
+            <label className="text-xs font-medium text-slate-700 block">Amount (₹)</label>
+            <input
+              type="number"
+              min="100"
+              max="10000000"
+              step="100"
+              value={addFundsAmount}
+              onChange={(e) => setAddFundsAmount(e.target.value)}
+              className="w-full px-3 py-2 border border-slate-200 rounded-lg text-sm font-mono font-semibold text-slate-900 focus:outline-none focus:border-primary"
+              required
+            />
+          </div>
+          <div className="flex gap-2">
+            {[10000, 25000, 50000, 100000].map((preset) => (
+              <button
+                type="button"
+                key={preset}
+                onClick={() => setAddFundsAmount(String(preset))}
+                className="flex-1 py-1.5 text-[11px] font-mono font-medium rounded-md border border-slate-200 hover:bg-slate-50 text-slate-700"
+              >
+                +₹{(preset / 1000).toFixed(0)}K
+              </button>
+            ))}
+          </div>
+          <button
+            type="submit"
+            disabled={isAddingFunds}
+            className="w-full py-2.5 rounded-lg bg-primary text-white text-xs font-semibold hover:opacity-95 disabled:opacity-60 transition-opacity"
+          >
+            {isAddingFunds ? "Adding Virtual Capital..." : "Add Virtual Funds"}
+          </button>
+        </form>
+      </Modal>
 
       {/* Modal: Real Order Pad for trading (Shared by both views) */}
       <OrderPadModal

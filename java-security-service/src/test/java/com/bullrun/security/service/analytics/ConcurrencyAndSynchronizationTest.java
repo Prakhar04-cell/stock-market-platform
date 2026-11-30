@@ -95,7 +95,7 @@ class ConcurrencyAndSynchronizationTest {
                 futures.add(cf);
             }
 
-            CompletableFuture.allOf(futures.toArray(new CompletableFuture[0])).join();
+            CompletableFuture.allOf(futures.toArray(new CompletableFuture<?>[0])).join();
 
             for (int i = 0; i < 10; i++) {
                 assertEquals("Result-" + i, futures.get(i).join());

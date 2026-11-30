@@ -48,13 +48,15 @@ async def upstox_login(
         except Exception as e:
             logger.debug(f"Redis setex state failed: {e}")
 
-    auth_url = (
-        f"https://api.upstox.com/v2/login/authorization/dialog"
-        f"?response_type=code"
-        f"&client_id={settings.UPSTOX_CLIENT_ID}"
-        f"&redirect_uri={settings.UPSTOX_REDIRECT_URI}"
-        f"&state={state}"
-    )
+    from urllib.parse import urlencode
+
+    params = urlencode({
+        "response_type": "code",
+        "client_id": settings.UPSTOX_CLIENT_ID,
+        "redirect_uri": settings.UPSTOX_REDIRECT_URI,
+        "state": state,
+    })
+    auth_url = f"https://api.upstox.com/v2/login/authorization/dialog?{params}"
 
     if redirect:
         return RedirectResponse(url=auth_url)
@@ -183,8 +185,8 @@ async def upstox_callback(
 
     logger.info(f"Upstox OAuth successfully completed for user {user_id} ({user_name}).")
 
-    # If invoked by browser redirect, redirect to frontend dashboard
-    frontend_target = f"{settings.FRONTEND_URL}/dashboard?upstox_connected=true"
+    # If invoked by browser redirect, redirect to admin monitoring dashboard
+    frontend_target = f"{settings.FRONTEND_URL.rstrip('/')}/admin/monitoring?upstox_connected=true"
     return RedirectResponse(url=frontend_target, status_code=status.HTTP_302_FOUND)
 
 
@@ -255,7 +257,6 @@ async def upstox_disconnect(
     cred = (await db.execute(stmt)).scalar_one_or_none()
     if cred:
         cred.is_active = False
-        await db.commit()
 
     upstox_provider.invalidate_token()
     upstox_client.invalidate_token()
@@ -267,5 +268,6 @@ async def upstox_disconnect(
         user_id=admin_user.id,
         entity_id="upstox",
     )
+    await db.commit()
 
     return {"success": True, "message": "Upstox market data provider disconnected."}

@@ -9,8 +9,13 @@ backend/.env
 backend/.env.*
 frontend/.env.local
 frontend/.env.*.local
+java-security-service/.env
+db.properties
+**/db.properties
 !.env.example
 !backend/.env.example
+!java-security-service/.env.example
+!java-security-service/db.properties.example
 *.pem
 *.key
 *.cert
@@ -72,10 +77,19 @@ dump.rdb
 # Operating System & IDE
 .DS_Store
 Thumbs.db
+ehthumbs.db
+Desktop.ini
+desktop.ini
 .idea/
+*.iml
+*.ipr
+*.iws
 .vscode/
 *.swp
 *.swo
+*.tmp
+*.bak
+*~
 
 # Docker
 .docker/

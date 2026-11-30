@@ -1,7 +1,7 @@
 from datetime import datetime
 from decimal import Decimal
-from typing import List, Optional
-from pydantic import BaseModel, ConfigDict
+from typing import Any, List, Optional
+from pydantic import BaseModel, ConfigDict, field_validator
 from app.schemas.stocks import StockResponse
 
 
@@ -18,9 +18,23 @@ class WatchlistItemResponse(BaseModel):
 class WatchlistCreate(BaseModel):
     name: str
 
+    @field_validator("name", mode="before")
+    @classmethod
+    def validate_name(cls, v: Any) -> str:
+        if not isinstance(v, str) or not v.strip():
+            raise ValueError("Watchlist name cannot be empty.")
+        return v.strip()
+
 
 class WatchlistUpdate(BaseModel):
     name: str
+
+    @field_validator("name", mode="before")
+    @classmethod
+    def validate_name(cls, v: Any) -> str:
+        if not isinstance(v, str) or not v.strip():
+            raise ValueError("Watchlist name cannot be empty.")
+        return v.strip()
 
 
 class WatchlistItemAdd(BaseModel):

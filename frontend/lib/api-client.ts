@@ -5,9 +5,7 @@ const rawBaseUrl =
   process.env.NEXT_PUBLIC_API_URL ||
   (process.env.NODE_ENV === "production"
     ? "https://tradex-backend-k2tw.onrender.com"
-    : typeof window !== "undefined"
-      ? window.location.origin
-      : "http://localhost:8000");
+    : "http://localhost:8000");
 
 export const API_BASE_URL = rawBaseUrl.replace(/\/+$/, "").replace(/\/api\/v1\/?$/, "");
 
@@ -59,6 +57,7 @@ export function clearAuthTokens(): void {
   localStorage.removeItem("tradex_refresh_token");
   try {
     sessionStorage.removeItem("bullrun_positions_cache");
+    window.dispatchEvent(new Event("bullrun:auth-cleared"));
   } catch {}
 }
 
@@ -99,8 +98,13 @@ export async function apiRequest<T = any>(
 
   let token = getAuthToken();
 
+  const isBinaryBody =
+    (typeof FormData !== "undefined" && options.body instanceof FormData) ||
+    (typeof Blob !== "undefined" && options.body instanceof Blob) ||
+    (typeof ArrayBuffer !== "undefined" && options.body instanceof ArrayBuffer);
+
   const headers: Record<string, string> = {
-    "Content-Type": "application/json",
+    ...(isBinaryBody ? {} : { "Content-Type": "application/json" }),
     ...(options.headers as Record<string, string>),
   };
 
@@ -112,9 +116,8 @@ export async function apiRequest<T = any>(
   if (
     options.body !== undefined &&
     typeof options.body === "object" &&
-    !(typeof FormData !== "undefined" && options.body instanceof FormData) &&
-    !(typeof Blob !== "undefined" && options.body instanceof Blob) &&
-    !(typeof ArrayBuffer !== "undefined" && options.body instanceof ArrayBuffer)
+    options.body !== null &&
+    !isBinaryBody
   ) {
     serializedBody = JSON.stringify(options.body);
   }
@@ -130,8 +133,18 @@ export async function apiRequest<T = any>(
     return {} as T;
   }
 
+  const isPublicAuthEndpoint =
+    normalizedEndpoint.includes("/auth/login") ||
+    normalizedEndpoint.includes("/auth/register") ||
+    normalizedEndpoint.includes("/auth/refresh") ||
+    normalizedEndpoint.includes("/auth/forgot-password") ||
+    normalizedEndpoint.includes("/auth/reset-password") ||
+    normalizedEndpoint.includes("/auth/google") ||
+    normalizedEndpoint.includes("/auth/mpin/login") ||
+    normalizedEndpoint.includes("/auth/logout");
+
   // Handle 401 Unauthorized / Token Expiration: Attempt seamless refresh
-  if (response.status === 401 && !options._isRetry && typeof window !== "undefined" && !endpoint.includes("/auth/")) {
+  if (response.status === 401 && !options._isRetry && typeof window !== "undefined" && !isPublicAuthEndpoint) {
     if (!isRefreshing) {
       isRefreshing = true;
       refreshPromise = refreshAccessToken().finally(() => {

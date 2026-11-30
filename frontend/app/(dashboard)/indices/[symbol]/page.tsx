@@ -141,7 +141,7 @@ export default function IndexDetailPage() {
   useMarketWebSocket(
     data?.index.symbol || "NIFTY 50",
     (update: WsPriceUpdate) => {
-      if (update.ltp) {
+      if (update.ltp && Number(update.ltp) > 0) {
         setLiveLtp(Number(update.ltp));
         if (update.change !== undefined) setLiveChange(Number(update.change));
         if (update.change_percent !== undefined) setLiveChangePct(Number(update.change_percent));
@@ -244,9 +244,10 @@ export default function IndexDetailPage() {
       {/* 1. Indices Quick Navigation Bar */}
       <div className="flex items-center gap-2 overflow-x-auto pb-1 scrollbar-none">
         {SUPPORTED_INDICES.map((idx) => {
+          const cleanParam = decodeURIComponent(rawParam).toLowerCase().replace(/[^a-z0-9]/g, "");
           const isActive =
-            rawParam.toLowerCase().replace(/[^a-z0-9]/g, "") ===
-            idx.symbol.toLowerCase();
+            cleanParam === idx.symbol.toLowerCase() ||
+            (idx.symbol === "nifty" && cleanParam === "nifty50");
           return (
             <Link
               key={idx.symbol}
@@ -367,6 +368,7 @@ export default function IndexDetailPage() {
             <div className="flex items-center gap-space-xs bg-surface-container-low p-0.5 rounded-lg border border-outline-variant/20 text-xs">
               {(["1D", "1W", "1M", "3M", "6M", "1Y", "ALL"] as const).map((tf) => (
                 <button
+                  type="button"
                   key={tf}
                   onClick={() => setTimeframe(tf)}
                   className={`px-2.5 py-1 rounded transition-colors font-semibold ${
@@ -382,6 +384,7 @@ export default function IndexDetailPage() {
 
             <div className="flex items-center gap-1 bg-surface-container-low p-0.5 rounded-lg border border-outline-variant/20 text-xs">
               <button
+                type="button"
                 onClick={() => setChartType("area")}
                 className={`px-2 py-1 rounded transition-colors font-medium ${
                   chartType === "area"
@@ -392,6 +395,7 @@ export default function IndexDetailPage() {
                 Mountain / Line
               </button>
               <button
+                type="button"
                 onClick={() => setChartType("candle")}
                 className={`px-2 py-1 rounded transition-colors font-medium ${
                   chartType === "candle"
@@ -406,7 +410,7 @@ export default function IndexDetailPage() {
 
           <ChartContainer
             symbol={data.index.symbol}
-            timeframe={timeframe === "ALL" ? "1Y" : timeframe}
+            timeframe={timeframe}
             chartType={chartType}
             height={420}
           />
@@ -628,6 +632,7 @@ export default function IndexDetailPage() {
                     </td>
                     <td className="py-2.5 px-3 text-center">
                       <button
+                        type="button"
                         onClick={() =>
                           setOrderModalStock({
                             symbol: item.symbol,

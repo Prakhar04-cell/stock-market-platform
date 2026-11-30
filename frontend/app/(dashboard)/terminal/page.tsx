@@ -1,6 +1,6 @@
 "use client";
 
-import React, { useState, useEffect, useCallback, useMemo } from "react";
+import React, { useState, useEffect, useCallback, useMemo, useRef } from "react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { apiRequest } from "@/lib/api-client";
@@ -56,6 +56,7 @@ export default function TerminalPage() {
 
   const [selectedSymbol, setSelectedSymbol] = useState("RELIANCE");
   const [symbolDropdownOpen, setSymbolDropdownOpen] = useState(false);
+  const symbolDropdownRef = useRef<HTMLDivElement>(null);
   const [searchQuery, setSearchQuery] = useState("");
   const [searchResults, setSearchResults] = useState<any[]>([]);
   const [isSearching, setIsSearching] = useState(false);
@@ -64,34 +65,27 @@ export default function TerminalPage() {
   const [timeframe, setTimeframe] = useState<"1D" | "1W" | "1M" | "3M" | "6M" | "1Y">("1D");
   const [chartType, setChartType] = useState<"candle" | "area">("candle");
 
-  const [quote, setQuote] = useState<TerminalQuote | null>({
-    symbol: "RELIANCE",
-    ltp: 2845.5,
-    change: 40.6,
-    change_percent: 1.45,
-    open: 2810.0,
-    high: 2852.0,
-    low: 2805.5,
-    volume: 4210000,
-  });
+  const [quote, setQuote] = useState<TerminalQuote | null>(null);
 
   const [bottomTab, setBottomTab] = useState<"POSITIONS" | "ORDERS" | "EXECUTED" | "FUNDS">("POSITIONS");
   const [positions, setPositions] = useState<PositionItem[]>(() => getCachedPositions() ?? []);
   const [orders, setOrders] = useState<OrderItem[]>([]);
-  const [walletBalance, setWalletBalance] = useState({ available: 124500, used: 45000 });
+  const [walletBalance, setWalletBalance] = useState({ available: 0, used: 0 });
 
-  // Load quote
+  // Load quote (reset stale symbol quote first)
   const loadQuote = useCallback(async () => {
+    setQuote(null);
     try {
       const q = await apiRequest<any>(
         `/api/v1/market/quote/${encodeURIComponent(normalizeStockSymbol(selectedSymbol))}`
       );
-      if (q && q.ltp) {
+      if (q && Number(q.ltp) > 0) {
         setQuote({
           symbol: q.symbol || selectedSymbol,
           ltp: Number(q.ltp),
-          change: q.change !== null ? Number(q.change) : 0,
-          change_percent: q.change_percent !== null ? Number(q.change_percent) : 0,
+          change: q.change !== null && q.change !== undefined ? Number(q.change) : 0,
+          change_percent:
+            q.change_percent !== null && q.change_percent !== undefined ? Number(q.change_percent) : 0,
           high: q.high ? Number(q.high) : undefined,
           low: q.low ? Number(q.low) : undefined,
           open: q.open ? Number(q.open) : undefined,
@@ -99,7 +93,7 @@ export default function TerminalPage() {
         });
       }
     } catch {
-      // Keep existing or default
+      // Leave null when feed unavailable
     }
   }, [selectedSymbol]);
 
@@ -107,7 +101,7 @@ export default function TerminalPage() {
   const loadBottomData = useCallback(async () => {
     try {
       const [posData, ordData, walData] = await Promise.allSettled([
-        fetchPositionsWithCache(),
+        fetchPositionsWithCache(true),
         apiRequest<OrderItem[]>("/api/v1/orders"),
         apiRequest<any>("/api/v1/wallet"),
       ]);
@@ -117,13 +111,23 @@ export default function TerminalPage() {
       }
 
       if (ordData.status === "fulfilled" && ordData.value) {
-        setOrders(ordData.value);
+        setOrders(
+          ordData.value.map((o: any) => ({
+            ...o,
+            quantity: Number(o.quantity ?? 0),
+            price: o.price !== undefined && o.price !== null ? Number(o.price) : undefined,
+            average_execution_price:
+              o.average_execution_price !== undefined && o.average_execution_price !== null
+                ? Number(o.average_execution_price)
+                : undefined,
+          }))
+        );
       }
 
       if (walData.status === "fulfilled" && walData.value) {
         setWalletBalance({
-          available: Number(walData.value.available_balance || 124500),
-          used: Number(walData.value.used_margin || 45000),
+          available: Number(walData.value.available_balance ?? 0),
+          used: Number(walData.value.locked_balance ?? walData.value.used_margin ?? 0),
         });
       }
     } catch {
@@ -158,20 +162,30 @@ export default function TerminalPage() {
     return () => clearTimeout(timer);
   }, [searchQuery]);
 
-  // Fullscreen escape key listener
+  // Fullscreen & dropdown close key / outside click listeners
   useEffect(() => {
     const handleKeyDown = (e: KeyboardEvent) => {
-      if (e.key === "Escape" && isFullscreen) {
-        setIsFullscreen(false);
+      if (e.key === "Escape") {
+        if (isFullscreen) setIsFullscreen(false);
+        setSymbolDropdownOpen(false);
+      }
+    };
+    const handleClickOutside = (e: MouseEvent) => {
+      if (symbolDropdownRef.current && !symbolDropdownRef.current.contains(e.target as Node)) {
+        setSymbolDropdownOpen(false);
       }
     };
     window.addEventListener("keydown", handleKeyDown);
-    return () => window.removeEventListener("keydown", handleKeyDown);
+    document.addEventListener("mousedown", handleClickOutside);
+    return () => {
+      window.removeEventListener("keydown", handleKeyDown);
+      document.removeEventListener("mousedown", handleClickOutside);
+    };
   }, [isFullscreen]);
 
   // WebSocket Live Updates
   useMarketWebSocket(selectedSymbol, (update: WsPriceUpdate) => {
-    if (update.ltp) {
+    if (update.ltp && Number(update.ltp) > 0) {
       setQuote((prev) => ({
         symbol: prev?.symbol || selectedSymbol,
         ltp: Number(update.ltp),
@@ -185,9 +199,9 @@ export default function TerminalPage() {
     }
   });
 
-  const ltp = quote?.ltp ?? 2845.5;
-  const change = quote?.change ?? 40.6;
-  const changePct = quote?.change_percent ?? 1.45;
+  const ltp = quote?.ltp ?? 0;
+  const change = quote?.change ?? 0;
+  const changePct = quote?.change_percent ?? 0;
   const isPositive = changePct >= 0;
 
   return (
@@ -196,15 +210,16 @@ export default function TerminalPage() {
       <div className="w-full bg-surface-container-lowest flex flex-wrap items-center justify-between px-space-lg lg:px-space-xl py-space-sm shadow-sm border-b border-outline-variant/20 gap-space-md z-30">
         <div className="flex items-center gap-space-md">
           {/* Symbol Dropdown / Selector */}
-          <div className="relative">
-            <div
+          <div className="relative" ref={symbolDropdownRef}>
+            <button
+              type="button"
               onClick={() => setSymbolDropdownOpen(!symbolDropdownOpen)}
               className="flex items-center gap-space-sm bg-surface-container-low px-space-md py-space-xs rounded-lg cursor-pointer hover:bg-surface-container transition-colors border border-outline-variant/20"
             >
               <span className="font-headline-sm font-semibold text-on-surface">{selectedSymbol}</span>
               <span className="text-body-sm text-outline">NSE</span>
               <span className="material-symbols-outlined text-outline text-[18px]">expand_more</span>
-            </div>
+            </button>
 
             {symbolDropdownOpen && (
               <div className="absolute top-full left-0 mt-1 w-80 bg-surface-container-lowest rounded-xl shadow-2xl p-2 z-50 border border-outline-variant/30 flex flex-col gap-2">
@@ -398,19 +413,19 @@ export default function TerminalPage() {
             className={
               isFullscreen
                 ? "fixed inset-0 z-50 bg-surface p-4 flex flex-col h-screen"
-                : "bg-surface-container-lowest rounded-xl p-space-md shadow-sm border border-outline-variant/20 flex flex-col relative h-[520px] overflow-hidden"
+                : "bg-surface-container-lowest rounded-xl p-space-md shadow-sm border border-outline-variant/20 flex flex-col relative min-h-[520px]"
             }
           >
             {/* Chart Top Stats Bar */}
             <div className="flex items-center justify-between text-body-sm text-outline pb-space-sm border-b border-surface-container z-10 font-tabular-data flex-wrap gap-2">
               <div className="flex items-center gap-space-md flex-wrap">
-                <span>O: <strong className="text-on-surface">{formatINR(Number(quote?.open || ltp * 0.99))}</strong></span>
-                <span>H: <strong className="text-on-surface">{formatINR(Number(quote?.high || ltp * 1.015))}</strong></span>
-                <span>L: <strong className="text-on-surface">{formatINR(Number(quote?.low || ltp * 0.985))}</strong></span>
-                <span>C: <strong className="text-on-surface">{formatINR(ltp)}</strong></span>
-                <span>Vol: <strong className="text-on-surface">{quote?.volume ? `${(quote.volume / 1000000).toFixed(2)}M` : "4.21M"}</strong></span>
+                <span>O: <strong className="text-on-surface">{quote?.open ? formatINR(Number(quote.open)) : "—"}</strong></span>
+                <span>H: <strong className="text-on-surface">{quote?.high ? formatINR(Number(quote.high)) : "—"}</strong></span>
+                <span>L: <strong className="text-on-surface">{quote?.low ? formatINR(Number(quote.low)) : "—"}</strong></span>
+                <span>C: <strong className="text-on-surface">{ltp > 0 ? formatINR(ltp) : "—"}</strong></span>
+                <span>Vol: <strong className="text-on-surface">{quote?.volume ? `${(quote.volume / 1000000).toFixed(2)}M` : "—"}</strong></span>
               </div>
-              {showIndicators && (
+              {showIndicators && ltp > 0 && (
                 <div className="flex items-center gap-space-md">
                   <span className="text-tertiary font-medium">RSI (14): 64.2</span>
                   <span className="text-primary font-medium">EMA (20): {formatINR(ltp * 0.992)}</span>
@@ -418,6 +433,7 @@ export default function TerminalPage() {
               )}
               {isFullscreen && (
                 <button
+                  type="button"
                   onClick={() => setIsFullscreen(false)}
                   className="px-2.5 py-1 text-xs font-semibold rounded-lg bg-surface-container hover:bg-surface-container-high text-on-surface ml-auto"
                 >
@@ -427,12 +443,12 @@ export default function TerminalPage() {
             </div>
 
             {/* TradingView Real Chart Engine */}
-            <div className="relative flex-1 w-full mt-space-xs rounded-lg overflow-hidden bg-surface-container-low/20">
+            <div className="relative flex-1 w-full mt-space-xs rounded-lg bg-surface-container-low/20">
               <ChartContainer
                 symbol={selectedSymbol}
                 timeframe={timeframe}
                 chartType={chartType}
-                height={isFullscreen ? 800 : 450}
+                height={isFullscreen ? 760 : 410}
               />
             </div>
           </div>
@@ -444,12 +460,13 @@ export default function TerminalPage() {
               {(
                 [
                   { id: "POSITIONS", label: `Positions (${positions.length})` },
-                  { id: "ORDERS", label: `Open Orders (${orders.filter((o) => o.status === "OPEN").length})` },
-                  { id: "EXECUTED", label: `Executed Trades (${orders.filter((o) => o.status === "COMPLETED").length})` },
+                  { id: "ORDERS", label: `Open Orders (${orders.filter((o) => o.status === "OPEN" || o.status === "PENDING").length})` },
+                  { id: "EXECUTED", label: `Executed Trades (${orders.filter((o) => o.status === "COMPLETED" || o.status === "FILLED").length})` },
                   { id: "FUNDS", label: "Funds" },
                 ] as const
               ).map((tab) => (
                 <button
+                  type="button"
                   key={tab.id}
                   onClick={() => setBottomTab(tab.id)}
                   className={`pb-1 transition-all ${
@@ -578,7 +595,7 @@ export default function TerminalPage() {
                             </span>
                           </td>
                           <td className="py-2 text-right">{o.quantity}</td>
-                          <td className="py-2 text-right font-medium">{formatINR(o.price || 0)}</td>
+                          <td className="py-2 text-right font-medium">{formatINR((o as any).average_execution_price || o.price || 0)}</td>
                           <td className="py-2 text-right text-tertiary font-medium">FILLED</td>
                         </tr>
                       ))}

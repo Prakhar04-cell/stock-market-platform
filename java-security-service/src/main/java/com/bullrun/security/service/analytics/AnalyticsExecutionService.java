@@ -118,7 +118,7 @@ public class AnalyticsExecutionService {
             .toList();
 
         // Await all parallel tasks
-        CompletableFuture.allOf(futures.toArray(new CompletableFuture[0])).join();
+        CompletableFuture.allOf(futures.toArray(new CompletableFuture<?>[0])).join();
 
         Map<String, AnalyticsResult> results = new HashMap<>();
         for (CompletableFuture<Map.Entry<String, AnalyticsResult>> future : futures) {

@@ -79,7 +79,7 @@ class PaperExecutionService:
                     Stock.instrument_key == clean_stock_id,
                 )
             )
-            stock = (await db.execute(stock_stmt)).scalar_one_or_none()
+            stock = (await db.execute(stock_stmt)).scalars().first()
 
             # If not yet in Stock table, check Instrument master table and auto-link/create
             if not stock:
@@ -518,6 +518,137 @@ class PaperExecutionService:
         await db.commit()
         await db.refresh(order)
         return order
+
+    async def modify_order(
+        self,
+        order_id: str,
+        user_id: str,
+        quantity: Optional[Decimal] = None,
+        price: Optional[Decimal] = None,
+        stop_price: Optional[Decimal] = None,
+        db: Optional[AsyncSession] = None,
+    ) -> Order:
+        """Modifies an OPEN or PENDING limit order and adjusts locked margin safely."""
+        should_close_db = False
+        if db is None:
+            db = AsyncSessionLocal()
+            should_close_db = True
+
+        try:
+            stmt = (
+                select(Order)
+                .where(Order.id == order_id, Order.user_id == user_id)
+                .options(selectinload(Order.stock))
+            )
+            order = (await db.execute(stmt)).scalar_one_or_none()
+            if not order:
+                raise ResourceNotFoundError(resource="Order", identifier=order_id)
+
+            if order.status not in ["OPEN", "PENDING"]:
+                raise ResourceConflictError(message=f"Cannot modify order in '{order.status}' status.")
+
+            if order.order_type not in ["LIMIT", "STOP_LIMIT"]:
+                raise ResourceConflictError(message=f"Only LIMIT orders can be modified (received '{order.order_type}').")
+
+            new_qty = quantity if quantity is not None else order.quantity
+            new_price = price if price is not None else order.price
+            new_stop = stop_price if stop_price is not None else order.stop_price
+
+            risk_service.validate_order_params(
+                side=order.side,
+                order_type=order.order_type,
+                quantity=new_qty,
+                price=new_price,
+                stop_price=new_stop,
+            )
+
+            w_stmt = select(Wallet).where(Wallet.id == order.wallet_id)
+            wallet = (await db.execute(w_stmt)).scalar_one_or_none()
+            if not wallet:
+                raise ResourceNotFoundError(resource="Wallet", identifier=user_id)
+
+            holding: Optional[Holding] = None
+            if order.side == "SELL":
+                h_stmt = select(Holding).where(Holding.user_id == user_id, Holding.stock_id == order.stock_id)
+                holding = (await db.execute(h_stmt)).scalar_one_or_none()
+                risk_service.validate_sell_holdings(holding, new_qty, order.stock.symbol if order.stock else order.stock_id)
+
+            # Reconcile locked margin for BUY LIMIT orders
+            old_locked = Decimal("0.0000")
+            if order.side == "BUY" and order.price:
+                old_charges = calculate_simulated_charges("BUY", order.quantity, order.price)
+                old_locked = (order.quantity * order.price) + old_charges.total_charges
+                wallet.locked_balance = max(Decimal("0.0000"), wallet.locked_balance - old_locked)
+
+            assert new_price is not None
+            new_charges = calculate_simulated_charges("BUY", new_qty, new_price)
+            new_required_margin = (new_qty * new_price) + new_charges.total_charges
+
+            if order.side == "BUY":
+                risk_service.validate_buy_margin(wallet, new_price, new_qty)
+                wallet.locked_balance += new_required_margin
+                diff = new_required_margin - old_locked
+                if diff != Decimal("0"):
+                    db.add(
+                        LedgerEntry(
+                            wallet_id=wallet.id,
+                            transaction_type="ORDER_MODIFY_LOCK" if diff > 0 else "ORDER_MODIFY_UNLOCK",
+                            amount=-diff,
+                            balance_after=wallet.balance - wallet.locked_balance,
+                            reference_id=order.id,
+                            description=f"Margin adjusted for modified {order.side} LIMIT #{order.id[:8]}",
+                        )
+                    )
+
+            order.quantity = new_qty
+            order.price = new_price
+            order.stop_price = new_stop
+
+            # Check immediate fill against current market LTP
+            market_quote = await quote_service.get_quote(order.stock.symbol) if order.stock else None
+            current_market_price = market_quote.ltp if market_quote else None
+            can_fill = False
+            if current_market_price and current_market_price > Decimal("0"):
+                if order.side == "BUY" and current_market_price <= new_price:
+                    can_fill = True
+                elif order.side == "SELL" and current_market_price >= new_price:
+                    can_fill = True
+
+            if can_fill and order.stock:
+                assert current_market_price is not None
+                if order.side == "BUY":
+                    wallet.locked_balance = max(Decimal("0.0000"), wallet.locked_balance - new_required_margin)
+                order.status = "FILLED"
+                order.filled_quantity = new_qty
+                order.average_execution_price = current_market_price
+                await self._process_fill(
+                    db=db,
+                    order=order,
+                    wallet=wallet,
+                    stock=order.stock,
+                    fill_price=current_market_price,
+                    fill_quantity=new_qty,
+                    holding=holding,
+                )
+            else:
+                db.add(
+                    Notification(
+                        user_id=user_id,
+                        title="Order Modified",
+                        message=f"Updated {order.side} {new_qty} {order.stock.symbol if order.stock else ''} @ limit ₹{new_price:,.2f}.",
+                        notification_type="INFO",
+                    )
+                )
+
+            await db.commit()
+            await db.refresh(order)
+            return order
+        except Exception:
+            await db.rollback()
+            raise
+        finally:
+            if should_close_db:
+                await db.close()
 
 
 paper_execution_service = PaperExecutionService()

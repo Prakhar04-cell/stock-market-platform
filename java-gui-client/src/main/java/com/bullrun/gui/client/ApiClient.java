@@ -1,7 +1,6 @@
 package com.bullrun.gui.client;
 
 import com.bullrun.gui.model.SecurityEventItem;
-import com.fasterxml.jackson.core.type.TypeReference;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.datatype.jsr310.JavaTimeModule;
@@ -12,16 +11,20 @@ import java.net.http.HttpClient;
 import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
 import java.time.Duration;
-import java.util.*;
+import java.util.ArrayList;
+import java.util.List;
+import java.util.Map;
 import java.util.concurrent.CompletableFuture;
 
 /**
- * HTTP Client connecting the JavaFX desktop GUI client to the Spring Boot backend microservice.
- * Queries REST and direct JDBC endpoints asynchronously.
+ * Asynchronous HTTP client connecting the JavaFX desktop GUI client
+ * to the BullRun Java Security &amp; Analytics microservice.
  */
 public class ApiClient {
 
-    private String baseUrl;
+    public record CsvExportResult(String csvContent, String sha256Checksum, String rowCount) {}
+
+    private volatile String baseUrl;
     private final HttpClient httpClient;
     private final ObjectMapper objectMapper;
 
@@ -47,10 +50,10 @@ public class ApiClient {
             return "http://localhost:8081";
         }
         String clean = url.trim();
-        if (clean.endsWith("/")) {
+        while (clean.endsWith("/")) {
             clean = clean.substring(0, clean.length() - 1);
         }
-        return clean;
+        return clean.isEmpty() ? "http://localhost:8081" : clean;
     }
 
     public CompletableFuture<Boolean> pingHealthAsync() {
@@ -66,48 +69,20 @@ public class ApiClient {
     }
 
     public CompletableFuture<JsonNode> fetchPerformanceAnalyticsAsync() {
-        HttpRequest request = HttpRequest.newBuilder()
-            .uri(URI.create(baseUrl + "/api/java/demo/analytics/execute/PERFORMANCE"))
-            .timeout(Duration.ofSeconds(5))
-            .GET()
-            .build();
-
-        return httpClient.sendAsync(request, HttpResponse.BodyHandlers.ofString())
-            .thenApply(resp -> {
-                if (resp.statusCode() != 200) {
-                    throw new RuntimeException("API error " + resp.statusCode() + ": " + resp.body());
-                }
-                try {
-                    return objectMapper.readTree(resp.body());
-                } catch (IOException e) {
-                    throw new RuntimeException("JSON parsing failure", e);
-                }
-            });
+        return fetchJsonAsync("/api/java/demo/analytics/execute/PERFORMANCE");
     }
 
     public CompletableFuture<JsonNode> fetchRiskMetricsAsync() {
-        HttpRequest request = HttpRequest.newBuilder()
-            .uri(URI.create(baseUrl + "/api/java/demo/analytics/execute/RISK"))
-            .timeout(Duration.ofSeconds(5))
-            .GET()
-            .build();
-
-        return httpClient.sendAsync(request, HttpResponse.BodyHandlers.ofString())
-            .thenApply(resp -> {
-                if (resp.statusCode() != 200) {
-                    throw new RuntimeException("API error " + resp.statusCode() + ": " + resp.body());
-                }
-                try {
-                    return objectMapper.readTree(resp.body());
-                } catch (IOException e) {
-                    throw new RuntimeException("JSON parsing failure", e);
-                }
-            });
+        return fetchJsonAsync("/api/java/demo/analytics/execute/RISK");
     }
 
     public CompletableFuture<JsonNode> fetchDiversificationAsync() {
+        return fetchJsonAsync("/api/java/demo/analytics/execute/DIVERSIFICATION");
+    }
+
+    private CompletableFuture<JsonNode> fetchJsonAsync(String path) {
         HttpRequest request = HttpRequest.newBuilder()
-            .uri(URI.create(baseUrl + "/api/java/demo/analytics/execute/DIVERSIFICATION"))
+            .uri(URI.create(baseUrl + path))
             .timeout(Duration.ofSeconds(5))
             .GET()
             .build();
@@ -126,8 +101,9 @@ public class ApiClient {
     }
 
     public CompletableFuture<List<SecurityEventItem>> fetchAuditEventsAsync(int limit) {
+        int safeLimit = Math.max(1, Math.min(100, limit));
         HttpRequest request = HttpRequest.newBuilder()
-            .uri(URI.create(baseUrl + "/api/java/demo/jdbc/events?limit=" + limit))
+            .uri(URI.create(baseUrl + "/api/java/demo/jdbc/events?limit=" + safeLimit))
             .timeout(Duration.ofSeconds(5))
             .GET()
             .build();
@@ -160,6 +136,28 @@ public class ApiClient {
                 } catch (IOException e) {
                     throw new RuntimeException("Failed to parse JDBC audit events", e);
                 }
+            });
+    }
+
+    /**
+     * Downloads security audit CSV report along with SHA-256 verification digest header.
+     */
+    public CompletableFuture<CsvExportResult> exportAuditEventsCsvAsync(int limit) {
+        int safeLimit = Math.max(1, Math.min(100, limit));
+        HttpRequest request = HttpRequest.newBuilder()
+            .uri(URI.create(baseUrl + "/api/java/demo/jdbc/events/export?limit=" + safeLimit))
+            .timeout(Duration.ofSeconds(5))
+            .GET()
+            .build();
+
+        return httpClient.sendAsync(request, HttpResponse.BodyHandlers.ofString())
+            .thenApply(resp -> {
+                if (resp.statusCode() != 200) {
+                    throw new RuntimeException("CSV export failed with HTTP " + resp.statusCode());
+                }
+                String sha256 = resp.headers().firstValue("X-Audit-Integrity-SHA256").orElse("N/A");
+                String rowCount = resp.headers().firstValue("X-Export-Row-Count").orElse("0");
+                return new CsvExportResult(resp.body(), sha256, rowCount);
             });
     }
 

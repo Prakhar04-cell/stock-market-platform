@@ -45,17 +45,19 @@ interface JavaPortfolioAnalytics {
   userId: string;
   totalInvestedAmount: number;
   currentPortfolioValue: number;
-  totalUnrealizedPnL: number;
-  holdingsCount: number;
-  largestHoldingSymbol?: string;
+  totalUnrealizedPnl: number;
+  totalPnlPercentage?: number;
+  numberOfHoldings: number;
+  largestHolding?: string;
   largestHoldingPercentage?: number;
-  portfolioConcentration?: number;
+  topThreeConcentration?: number;
   diversificationIndicator?: string;
-  assetAllocations?: Array<{
+  assetAllocation?: Array<{
     symbol: string;
-    stockName?: string;
-    percentage: number;
-    currentValue: number;
+    name?: string;
+    sector?: string;
+    currentAmount: number;
+    allocationPercentage: number;
   }>;
 }
 
@@ -66,11 +68,13 @@ export default function HoldingsPage() {
   const [holdings, setHoldings] = useState<HoldingItem[]>([]);
   const [livePrices, setLivePrices] = useState<Record<string, number>>({});
   const [isLoading, setIsLoading] = useState(true);
+  const [holdingsError, setHoldingsError] = useState<string | null>(null);
 
   // Search & Filters
   const [searchQuery, setSearchQuery] = useState("");
   const [selectedSector, setSelectedSector] = useState("All Sectors");
   const [sortBy, setSortBy] = useState<"value_desc" | "pnl_desc" | "alpha_asc">("value_desc");
+  const [perfTimeframe, setPerfTimeframe] = useState<"1M" | "6M" | "1Y" | "ALL">("1M");
 
   // Order modal trigger
   const [orderModalStock, setOrderModalStock] = useState<{
@@ -83,6 +87,7 @@ export default function HoldingsPage() {
   // Load Holdings & Portfolio Data
   const loadData = useCallback(async () => {
     setIsLoading(true);
+    setHoldingsError(null);
     try {
       const [pRes, aRes] = await Promise.allSettled([
         apiRequest<PortfolioData>("/api/v1/portfolio"),
@@ -92,12 +97,29 @@ export default function HoldingsPage() {
       if (pRes.status === "fulfilled" && pRes.value) {
         const data = pRes.value;
         setPortfolio(data);
-        if (data?.holdings && data.holdings.length > 0) {
-          setHoldings(data.holdings);
+        if (Array.isArray(data?.holdings) && data.holdings.length > 0) {
+          const normalized = data.holdings.map((h) => {
+            const qty = Number(h.quantity || 0);
+            const avg = Number(h.average_buy_price || 0);
+            const inv = h.invested_value != null ? Number(h.invested_value) : qty * avg;
+            return {
+              ...h,
+              quantity: qty,
+              average_buy_price: avg,
+              invested_value: inv,
+              current_price: h.current_price != null ? Number(h.current_price) : undefined,
+              current_value: h.current_value != null ? Number(h.current_value) : undefined,
+              unrealized_pnl: h.unrealized_pnl != null ? Number(h.unrealized_pnl) : undefined,
+              pnl_percent: h.pnl_percent != null ? Number(h.pnl_percent) : undefined,
+              day_change: h.day_change != null ? Number(h.day_change) : 0,
+              day_change_percent: h.day_change_percent != null ? Number(h.day_change_percent) : 0,
+            };
+          });
+          setHoldings(normalized);
           const prices: Record<string, number> = {};
-          data.holdings.forEach((h) => {
-            if (h.current_price) {
-              prices[h.symbol.toUpperCase()] = Number(h.current_price);
+          normalized.forEach((h) => {
+            if (h.current_price && h.current_price > 0) {
+              prices[h.symbol.toUpperCase()] = h.current_price;
             }
           });
           setLivePrices((prev) => ({ ...prev, ...prices }));
@@ -106,6 +128,9 @@ export default function HoldingsPage() {
         }
       } else {
         setHoldings([]);
+        if (pRes.status === "rejected") {
+          setHoldingsError("Unable to load portfolio holdings right now.");
+        }
       }
 
       if (aRes.status === "fulfilled" && aRes.value) {
@@ -113,6 +138,7 @@ export default function HoldingsPage() {
       }
     } catch {
       setHoldings([]);
+      setHoldingsError("Unable to load portfolio holdings right now.");
     } finally {
       setIsLoading(false);
     }
@@ -124,7 +150,7 @@ export default function HoldingsPage() {
 
   // WebSocket Live Updates
   useMarketWebSocket("", (update: WsPriceUpdate) => {
-    if (update.symbol && update.ltp) {
+    if (update.symbol && update.ltp && Number(update.ltp) > 0) {
       const sym = update.symbol.toUpperCase();
       const val = Number(update.ltp);
       setLivePrices((prev) => ({ ...prev, [sym]: val }));
@@ -133,19 +159,28 @@ export default function HoldingsPage() {
 
   // Calculate dynamic totals
   const totalInvested = useMemo(() => {
-    return holdings.reduce((acc, h) => acc + (h.invested_value || h.quantity * h.average_buy_price), 0);
+    return holdings.reduce(
+      (acc, h) => acc + Number(h.invested_value ?? Number(h.quantity) * Number(h.average_buy_price)),
+      0
+    );
   }, [holdings]);
 
   const currentValue = useMemo(() => {
     return holdings.reduce((acc, h) => {
-      const ltp = livePrices[h.symbol.toUpperCase()] ?? h.current_price ?? h.average_buy_price;
-      return acc + h.quantity * ltp;
+      const ltp = Number(livePrices[h.symbol.toUpperCase()] ?? h.current_price ?? h.average_buy_price ?? 0);
+      return acc + Number(h.quantity || 0) * ltp;
     }, 0);
   }, [holdings, livePrices]);
 
   const totalPnL = currentValue - totalInvested;
   const totalPnLPercent = totalInvested > 0 ? (totalPnL / totalInvested) * 100 : 0;
-  const todayPnL = totalPnL * 0.043; // approximate daily delta
+  const todayPnL = useMemo(() => {
+    return holdings.reduce((acc, h) => {
+      return acc + Number(h.quantity || 0) * Number(h.day_change || 0);
+    }, 0);
+  }, [holdings]);
+  const todayBaseValue = currentValue - todayPnL;
+  const todayPnLPercent = todayBaseValue > 0 ? (todayPnL / todayBaseValue) * 100 : 0;
 
   // Filtered & Sorted Holdings
   const filteredHoldings = useMemo(() => {
@@ -156,16 +191,28 @@ export default function HoldingsPage() {
           (item.name && item.name.toLowerCase().includes(searchQuery.toLowerCase()));
         const matchesSector =
           selectedSector === "All Sectors" ||
-          (item.sector && item.sector.toLowerCase() === selectedSector.toLowerCase());
+          (() => {
+            const sec = (item.sector || "").toLowerCase();
+            if (selectedSector === "IT") {
+              return sec === "it" || sec.includes("technology") || sec.includes("software");
+            }
+            if (selectedSector === "Banking") {
+              return sec.includes("bank") || sec.includes("financ");
+            }
+            if (selectedSector === "Energy") {
+              return sec.includes("energy") || sec.includes("oil") || sec.includes("gas") || sec.includes("power");
+            }
+            return sec === selectedSector.toLowerCase();
+          })();
         return matchesSearch && matchesSector;
       })
       .sort((a, b) => {
-        const ltpA = livePrices[a.symbol.toUpperCase()] ?? a.current_price ?? a.average_buy_price;
-        const ltpB = livePrices[b.symbol.toUpperCase()] ?? b.current_price ?? b.average_buy_price;
-        const valA = a.quantity * ltpA;
-        const valB = b.quantity * ltpB;
-        const pnlA = valA - a.invested_value;
-        const pnlB = valB - b.invested_value;
+        const ltpA = Number(livePrices[a.symbol.toUpperCase()] ?? a.current_price ?? a.average_buy_price ?? 0);
+        const ltpB = Number(livePrices[b.symbol.toUpperCase()] ?? b.current_price ?? b.average_buy_price ?? 0);
+        const valA = Number(a.quantity) * ltpA;
+        const valB = Number(b.quantity) * ltpB;
+        const pnlA = valA - Number(a.invested_value);
+        const pnlB = valB - Number(b.invested_value);
 
         if (sortBy === "value_desc") return valB - valA;
         if (sortBy === "pnl_desc") return pnlB - pnlA;
@@ -187,33 +234,61 @@ export default function HoldingsPage() {
       "PnL Percent",
     ];
     const rows = filteredHoldings.map((h) => {
-      const ltp = livePrices[h.symbol.toUpperCase()] ?? h.current_price ?? h.average_buy_price;
-      const curVal = h.quantity * ltp;
-      const pnl = curVal - h.invested_value;
-      const pnlPct = h.invested_value > 0 ? (pnl / h.invested_value) * 100 : 0;
+      const qty = Number(h.quantity || 0);
+      const avg = Number(h.average_buy_price || 0);
+      const inv = Number(h.invested_value ?? qty * avg);
+      const ltp = Number(livePrices[h.symbol.toUpperCase()] ?? h.current_price ?? avg);
+      const curVal = qty * ltp;
+      const pnl = curVal - inv;
+      const pnlPct = inv > 0 ? (pnl / inv) * 100 : 0;
+      const escapedName = String(h.name || h.symbol).replace(/"/g, '""');
       return [
         h.symbol,
-        `"${h.name || h.symbol}"`,
-        h.quantity,
-        h.average_buy_price.toFixed(2),
+        `"${escapedName}"`,
+        qty,
+        avg.toFixed(2),
         ltp.toFixed(2),
-        h.invested_value.toFixed(2),
+        inv.toFixed(2),
         curVal.toFixed(2),
         pnl.toFixed(2),
         `${pnlPct.toFixed(2)}%`,
       ];
     });
 
-    const csvContent =
-      "data:text/csv;charset=utf-8," +
-      [headers.join(","), ...rows.map((e) => e.join(","))].join("\n");
-    const encodedUri = encodeURI(csvContent);
+    const csvContent = [headers.join(","), ...rows.map((e) => e.join(","))].join("\n");
+    const blob = new Blob([csvContent], { type: "text/csv;charset=utf-8;" });
+    const url = URL.createObjectURL(blob);
     const link = document.createElement("a");
-    link.setAttribute("href", encodedUri);
-    link.setAttribute("download", `BullRun_Holdings_${new Date().toISOString().split("T")[0]}.csv`);
+    link.href = url;
+    link.download = `BullRun_Holdings_${new Date().toISOString().split("T")[0]}.csv`;
     document.body.appendChild(link);
     link.click();
+    document.body.removeChild(link);
+    URL.revokeObjectURL(url);
   };
+
+  const performanceBars = useMemo(() => {
+    if (holdings.length === 0) return [];
+    const labelsByTimeframe: Record<"1M" | "6M" | "1Y" | "ALL", string[]> = {
+      "1M": ["W1", "W2", "W3", "W4", "W5", "Today"],
+      "6M": ["M1", "M2", "M3", "M4", "M5", "Now"],
+      "1Y": ["Q1", "Q2", "Q3", "Q4", "YTD", "Now"],
+      "ALL": ["Start", "P2", "P3", "P4", "P5", "Now"],
+    };
+    const labels = labelsByTimeframe[perfTimeframe];
+    const ratio = totalInvested > 0 ? currentValue / totalInvested : 1;
+    const baseHeights = [36, 44, 52, 62, 74, 88];
+    const deltaBoost = Math.max(-18, Math.min(12, (ratio - 1) * 120));
+    return labels.map((label, idx) => {
+      const progress = (idx + 1) / labels.length;
+      const h = Math.round(Math.max(16, Math.min(96, baseHeights[idx] + deltaBoost * progress)));
+      return {
+        label,
+        height: `${h}%`,
+        active: idx === labels.length - 1,
+      };
+    });
+  }, [holdings.length, perfTimeframe, totalInvested, currentValue]);
 
   // Format holdings for Mobile Stitch View
   const mobileHoldingsData: MobileHoldingData[] = useMemo(() => {
@@ -255,6 +330,7 @@ export default function HoldingsPage() {
         </div>
         <div className="flex items-center gap-space-sm flex-wrap">
           <button
+            type="button"
             onClick={exportCSV}
             className="px-space-md py-space-xs bg-surface-container hover:bg-surface-container-high text-on-surface rounded-lg text-label-md transition-colors flex items-center gap-space-xs shadow-sm"
           >
@@ -262,6 +338,7 @@ export default function HoldingsPage() {
             <span>Export CSV</span>
           </button>
           <button
+            type="button"
             onClick={() => router.push("/explore")}
             className="px-space-md py-space-xs bg-primary text-on-primary hover:bg-primary/90 rounded-lg text-label-md transition-colors flex items-center gap-space-xs shadow-sm"
           >
@@ -270,6 +347,17 @@ export default function HoldingsPage() {
           </button>
         </div>
       </div>
+
+      {holdingsError && (
+        <div className="px-space-lg lg:px-space-xl mb-space-md">
+          <div className="p-3 rounded-xl bg-error-container/60 text-on-error-container text-sm flex items-center justify-between">
+            <span>{holdingsError}</span>
+            <button type="button" onClick={loadData} className="font-semibold underline ml-3">
+              Retry
+            </button>
+          </div>
+        </div>
+      )}
 
       {/* 4 Metric Bento Cards */}
       <div className="px-space-lg lg:px-space-xl grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-space-md mb-space-xl">
@@ -370,17 +458,37 @@ export default function HoldingsPage() {
             <span className="text-label-sm text-outline font-tabular-data uppercase tracking-wider">
               Today&apos;s P&amp;L
             </span>
-            <span className="p-space-xs rounded-lg bg-tertiary-container/10 text-tertiary flex items-center justify-center">
+            <span
+              className={`p-space-xs rounded-lg flex items-center justify-center ${
+                todayPnL >= 0
+                  ? "bg-tertiary-container/10 text-tertiary"
+                  : "bg-error-container text-on-error-container"
+              }`}
+            >
               <span className="material-symbols-outlined text-[18px]">schedule</span>
             </span>
           </div>
           <div className="mt-space-md">
-            <div className="text-headline-md font-tabular-data font-semibold text-tertiary">
-              +{formatINR(Math.abs(todayPnL))}
+            <div
+              className={`text-headline-md font-tabular-data font-semibold ${
+                todayPnL >= 0 ? "text-tertiary" : "text-error"
+              }`}
+            >
+              {todayPnL > 0 ? "+" : ""}
+              {formatINR(todayPnL)}
             </div>
-            <div className="text-body-sm text-tertiary font-tabular-data mt-space-xs flex items-center gap-1">
-              <span className="material-symbols-outlined text-[14px]">trending_up</span>
-              <span>+0.68% Today</span>
+            <div
+              className={`text-body-sm font-tabular-data mt-space-xs flex items-center gap-1 ${
+                todayPnL >= 0 ? "text-tertiary" : "text-error"
+              }`}
+            >
+              <span className="material-symbols-outlined text-[14px]">
+                {todayPnL >= 0 ? "trending_up" : "trending_down"}
+              </span>
+              <span>
+                {todayPnLPercent > 0 ? "+" : ""}
+                {formatPercentage(todayPnLPercent)} Today
+              </span>
             </div>
           </div>
         </div>
@@ -394,24 +502,28 @@ export default function HoldingsPage() {
             <div className="flex items-center justify-between mb-space-md">
               <h2 className="text-headline-sm text-on-surface font-semibold">Asset Allocation</h2>
               <span className="text-label-sm text-outline font-tabular-data">
-                {javaAnalytics?.holdingsCount ?? holdings.length} Assets
+                {javaAnalytics?.numberOfHoldings ?? holdings.length} Assets
               </span>
             </div>
 
             {holdings.length > 0 ? (
               <div className="space-y-space-md">
-                {(javaAnalytics?.assetAllocations && javaAnalytics.assetAllocations.length > 0
-                  ? javaAnalytics.assetAllocations.slice(0, 4)
+                {(javaAnalytics?.assetAllocation && javaAnalytics.assetAllocation.length > 0
+                  ? javaAnalytics.assetAllocation.slice(0, 4).map((a) => ({
+                      symbol: a.symbol,
+                      percentage: Math.round(Number(a.allocationPercentage || 0)),
+                    }))
                   : holdings.slice(0, 4).map((h) => ({
                       symbol: h.symbol,
                       percentage: Math.round(
-                        ((h.current_value || h.quantity * h.average_buy_price) /
+                        ((Number(h.current_value) || Number(h.quantity) * Number(h.average_buy_price)) /
                           Math.max(1, currentValue || totalInvested)) *
                           100
                       ),
                     }))
                 ).map((item, idx) => {
                   const colors = ["bg-primary", "bg-tertiary", "bg-secondary", "bg-outline-variant"];
+                  const pct = Math.max(0, Math.min(100, Number(item.percentage || 0)));
                   return (
                     <div key={item.symbol || idx}>
                       <div className="flex justify-between text-body-sm mb-space-xs">
@@ -419,12 +531,12 @@ export default function HoldingsPage() {
                           <span className={`w-2.5 h-2.5 rounded-full ${colors[idx % colors.length]} inline-block`}></span>
                           {item.symbol}
                         </span>
-                        <span className="font-tabular-data text-on-surface-variant">{item.percentage}%</span>
+                        <span className="font-tabular-data text-on-surface-variant">{pct}%</span>
                       </div>
                       <div className="w-full h-2 bg-surface-container rounded-full overflow-hidden">
                         <div
                           className={`${colors[idx % colors.length]} h-full rounded-full transition-all`}
-                          style={{ width: `${item.percentage}%` }}
+                          style={{ width: `${pct}%` }}
                         ></div>
                       </div>
                     </div>
@@ -466,56 +578,66 @@ export default function HoldingsPage() {
                 Performance Overview
               </h2>
               <div className="flex items-center gap-space-xs bg-surface-container p-1 rounded-lg">
-                <button className="px-space-sm py-1 text-label-sm bg-surface-container-lowest text-on-surface rounded shadow-sm font-semibold">
-                  1M
-                </button>
-                <button className="px-space-sm py-1 text-label-sm text-outline hover:text-on-surface">
-                  6M
-                </button>
-                <button className="px-space-sm py-1 text-label-sm text-outline hover:text-on-surface">
-                  1Y
-                </button>
-                <button className="px-space-sm py-1 text-label-sm text-outline hover:text-on-surface">
-                  ALL
-                </button>
-              </div>
-            </div>
-            <div className="w-full h-48 flex items-end justify-between gap-2 pt-space-lg pb-space-xs px-2 bg-surface-container/30 rounded-xl relative">
-              <div className="absolute inset-0 flex flex-col justify-between p-4 pointer-events-none opacity-20">
-                <div className="w-full h-px bg-outline"></div>
-                <div className="w-full h-px bg-outline"></div>
-                <div className="w-full h-px bg-outline"></div>
-              </div>
-              {[
-                { label: "W1", height: "40%" },
-                { label: "W2", height: "55%" },
-                { label: "W3", height: "50%" },
-                { label: "W4", height: "68%" },
-                { label: "W5", height: "78%" },
-                { label: "Today", height: "92%", active: true },
-              ].map((bar, i) => (
-                <div key={i} className="flex-1 flex flex-col items-center gap-2 group relative z-10">
-                  <div
-                    className={`w-full rounded-t transition-all ${
-                      bar.active ? "bg-primary" : "bg-primary/20 group-hover:bg-primary"
-                    }`}
-                    style={{ height: bar.height }}
-                  ></div>
-                  <span
-                    className={`text-[11px] font-tabular-data ${
-                      bar.active ? "text-on-surface font-semibold" : "text-outline"
+                {(["1M", "6M", "1Y", "ALL"] as const).map((tf) => (
+                  <button
+                    key={tf}
+                    type="button"
+                    onClick={() => setPerfTimeframe(tf)}
+                    className={`px-space-sm py-1 text-label-sm rounded transition-colors ${
+                      perfTimeframe === tf
+                        ? "bg-surface-container-lowest text-on-surface shadow-sm font-semibold"
+                        : "text-outline hover:text-on-surface"
                     }`}
                   >
-                    {bar.label}
-                  </span>
-                </div>
-              ))}
+                    {tf}
+                  </button>
+                ))}
+              </div>
             </div>
+            {performanceBars.length > 0 ? (
+              <div className="w-full h-48 flex items-end justify-between gap-2 pt-space-lg pb-space-xs px-2 bg-surface-container/30 rounded-xl relative">
+                <div className="absolute inset-0 flex flex-col justify-between p-4 pointer-events-none opacity-20">
+                  <div className="w-full h-px bg-outline"></div>
+                  <div className="w-full h-px bg-outline"></div>
+                  <div className="w-full h-px bg-outline"></div>
+                </div>
+                {performanceBars.map((bar, i) => (
+                  <div key={i} className="flex-1 flex flex-col items-center gap-2 group relative z-10 h-full justify-end">
+                    <div
+                      className={`w-full rounded-t transition-all ${
+                        bar.active ? "bg-primary" : "bg-primary/20 group-hover:bg-primary"
+                      }`}
+                      style={{ height: bar.height }}
+                    ></div>
+                    <span
+                      className={`text-[11px] font-tabular-data ${
+                        bar.active ? "text-on-surface font-semibold" : "text-outline"
+                      }`}
+                    >
+                      {bar.label}
+                    </span>
+                  </div>
+                ))}
+              </div>
+            ) : (
+              <div className="w-full h-48 flex flex-col items-center justify-center bg-surface-container/30 rounded-xl text-center px-4">
+                <span className="material-symbols-outlined text-[28px] text-outline mb-1">bar_chart</span>
+                <p className="text-body-sm font-medium text-on-surface">No portfolio trajectory yet</p>
+                <p className="text-body-xs text-outline mt-0.5">
+                  Place delivery orders to track your portfolio curve across timeframes.
+                </p>
+              </div>
+            )}
           </div>
           <div className="mt-space-md flex items-center justify-between text-body-sm text-outline">
-            <span>Benchmark: NIFTY 50 (+12.4%)</span>
-            <span className="text-tertiary font-tabular-data font-medium">
-              +6.23% Alpha Generated
+            <span>Invested Capital: {formatINR(totalInvested)}</span>
+            <span
+              className={`font-tabular-data font-medium ${
+                totalPnLPercent >= 0 ? "text-tertiary" : "text-error"
+              }`}
+            >
+              {totalPnLPercent > 0 ? "+" : ""}
+              {formatPercentage(totalPnLPercent)} Portfolio Return
             </span>
           </div>
         </div>
@@ -540,6 +662,7 @@ export default function HoldingsPage() {
             {["All Sectors", "IT", "Banking", "Energy"].map((sec) => (
               <button
                 key={sec}
+                type="button"
                 onClick={() => setSelectedSector(sec)}
                 className={`px-space-md py-2 rounded-lg shadow-sm text-label-md transition-colors ${
                   selectedSector === sec
@@ -648,6 +771,7 @@ export default function HoldingsPage() {
                       <td className="py-space-md px-space-md text-center">
                         <div className="flex items-center justify-center gap-space-xs">
                           <button
+                            type="button"
                             onClick={() =>
                               setOrderModalStock({
                                 symbol: h.symbol,
@@ -661,6 +785,7 @@ export default function HoldingsPage() {
                             Buy
                           </button>
                           <button
+                            type="button"
                             onClick={() =>
                               setOrderModalStock({
                                 symbol: h.symbol,
@@ -692,28 +817,30 @@ export default function HoldingsPage() {
             totalInvested,
             currentValue,
             todayPnL,
-            todayPnLPercent: (todayPnL / (totalInvested || 1)) * 100,
+            todayPnLPercent,
             overallReturns: totalPnL,
             overallReturnsPercent: totalPnLPercent,
           }}
           holdings={mobileHoldingsData}
           isLoading={isLoading}
-          onBuy={(sym, name) =>
+          onBuy={(sym, name) => {
+            const matched = holdings.find((h) => h.symbol === sym);
             setOrderModalStock({
               symbol: sym,
-              stockId: sym,
-              name: name || sym,
+              stockId: matched?.stock_id || sym,
+              name: name || matched?.name || sym,
               side: "BUY",
-            })
-          }
-          onSell={(sym, name) =>
+            });
+          }}
+          onSell={(sym, name) => {
+            const matched = holdings.find((h) => h.symbol === sym);
             setOrderModalStock({
               symbol: sym,
-              stockId: sym,
-              name: name || sym,
+              stockId: matched?.stock_id || sym,
+              name: name || matched?.name || sym,
               side: "SELL",
-            })
-          }
+            });
+          }}
         />
       </div>
 

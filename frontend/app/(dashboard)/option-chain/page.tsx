@@ -6,6 +6,7 @@ import { useRouter } from "next/navigation";
 import { apiRequest } from "@/lib/api-client";
 import { useMarketWebSocket, WsPriceUpdate } from "@/lib/market-ws";
 import { OrderPadModal } from "@/components/trading/order-pad-modal";
+import { Modal } from "@/components/ui/modal";
 import { formatINR, formatPercentage } from "@/lib/formatters";
 
 interface StrikeData {
@@ -43,18 +44,48 @@ const UNDERLYING_CONFIGS: Record<
   TCS: { spot: 4210.8, strikeStep: 50, baseStrike: 4200, vwap: 4195.0, maxPain: 4200 },
 };
 
+function getUpcomingExpiries(): string[] {
+  const results: string[] = [];
+  const d = new Date();
+  // Advance to next Thursday (day === 4)
+  const day = d.getDay();
+  const daysUntilThu = (4 - day + 7) % 7;
+  d.setDate(d.getDate() + daysUntilThu);
+
+  for (let i = 0; i < 5; i++) {
+    const dt = new Date(d);
+    dt.setDate(d.getDate() + i * 7);
+    const label = dt.toLocaleDateString("en-IN", { day: "2-digit", month: "short", year: "numeric" });
+    results.push(i === 0 ? `${label} (Weekly)` : label);
+  }
+  return results;
+}
+
 export default function OptionChainPage() {
   const router = useRouter();
+  const upcomingExpiries = useMemo(() => getUpcomingExpiries(), []);
 
   const [selectedAsset, setSelectedAsset] = useState<"NIFTY" | "BANKNIFTY" | "FINNIFTY" | "RELIANCE" | "TCS">("NIFTY");
-  const [selectedExpiry, setSelectedExpiry] = useState("25 Apr 2024 (Current)");
+  const [selectedExpiry, setSelectedExpiry] = useState(() => upcomingExpiries[0] || "Current Expiry");
   const [strikeRange, setStrikeRange] = useState<number>(10); // ±10 strikes
   const [viewMode, setViewMode] = useState<"BOTH" | "CALLS" | "PUTS">("BOTH");
   const [strikeFilter, setStrikeFilter] = useState("");
 
   const [spotPrice, setSpotPrice] = useState<number>(UNDERLYING_CONFIGS.NIFTY.spot);
+  const [spotChange, setSpotChange] = useState<number>(0);
+  const [spotChangePct, setSpotChangePct] = useState<number>(0);
 
-  // Order Pad modal
+  // Selected contract analyzer modal
+  const [selectedContract, setSelectedContract] = useState<{
+    contractLabel: string;
+    optionType: "CE" | "PE";
+    strike: number;
+    ltp: number;
+    iv: number;
+    oi: number;
+  } | null>(null);
+
+  // Order Pad modal (for underlying equity symbols)
   const [orderModalStock, setOrderModalStock] = useState<{
     symbol: string;
     stockId: string;
@@ -64,11 +95,17 @@ export default function OptionChainPage() {
   // Sync spot price when asset changes
   useEffect(() => {
     setSpotPrice(UNDERLYING_CONFIGS[selectedAsset].spot);
+    setSpotChange(0);
+    setSpotChangePct(0);
     async function fetchSpot() {
       try {
-        const q = await apiRequest<{ ltp?: number }>(`/api/v1/market/quote/${selectedAsset}`);
-        if (q?.ltp) {
+        const q = await apiRequest<{ ltp?: number; change?: number; change_percent?: number }>(
+          `/api/v1/market/quote/${selectedAsset}`
+        );
+        if (q?.ltp && Number(q.ltp) > 0) {
           setSpotPrice(Number(q.ltp));
+          if (q.change !== undefined && q.change !== null) setSpotChange(Number(q.change));
+          if (q.change_percent !== undefined && q.change_percent !== null) setSpotChangePct(Number(q.change_percent));
         }
       } catch {
         // Fallback to base strike center
@@ -79,8 +116,10 @@ export default function OptionChainPage() {
 
   // WebSocket Live Updates
   useMarketWebSocket(selectedAsset, (update: WsPriceUpdate) => {
-    if (update.ltp) {
+    if (update.ltp && Number(update.ltp) > 0) {
       setSpotPrice(Number(update.ltp));
+      if (update.change !== undefined) setSpotChange(Number(update.change));
+      if (update.change_percent !== undefined) setSpotChangePct(Number(update.change_percent));
     }
   });
 
@@ -89,7 +128,7 @@ export default function OptionChainPage() {
   // Generate dynamic Option Chain around spot
   const strikesList: StrikeData[] = useMemo(() => {
     const center = Math.round(spotPrice / config.strikeStep) * config.strikeStep;
-    const count = 15;
+    const count = strikeRange === 0 ? 25 : Math.max(20, strikeRange);
     const items: StrikeData[] = [];
 
     for (let i = -count; i <= count; i++) {
@@ -176,14 +215,9 @@ export default function OptionChainPage() {
             <span className="text-label-sm text-outline mr-space-xs uppercase tracking-wider font-tabular-data">
               Expiry:
             </span>
-            {[
-              "25 Apr 2024 (Current)",
-              "02 May 2024",
-              "09 May 2024",
-              "30 May 2024",
-              "27 Jun 2024",
-            ].map((exp) => (
+            {upcomingExpiries.map((exp) => (
               <button
+                type="button"
                 key={exp}
                 onClick={() => setSelectedExpiry(exp)}
                 className={`px-space-md py-space-xs rounded-full font-label-sm whitespace-nowrap transition-colors ${
@@ -207,7 +241,9 @@ export default function OptionChainPage() {
                 {formatINR(spotPrice)}
               </span>
             </div>
-            <span className="text-body-sm text-tertiary font-medium mt-1">+124.50 (+0.56%)</span>
+            <span className={`text-body-sm font-medium mt-1 ${spotChange >= 0 ? "text-tertiary" : "text-error"}`}>
+              {spotChange >= 0 ? "+" : ""}{spotChange.toFixed(2)} ({formatPercentage(spotChangePct)})
+            </span>
           </div>
 
           <div className="bg-surface-container-lowest p-space-md rounded-xl shadow-sm border border-outline-variant/20 flex flex-col justify-between">
@@ -423,10 +459,13 @@ export default function OptionChainPage() {
                           </td>
                           <td
                             onClick={() =>
-                              setOrderModalStock({
-                                symbol: `${selectedAsset} ${row.strike} CE`,
-                                stockId: `${selectedAsset}_${row.strike}_CE`,
-                                side: "BUY",
+                              setSelectedContract({
+                                contractLabel: `${selectedAsset} ${row.strike} CE (${selectedExpiry})`,
+                                optionType: "CE",
+                                strike: row.strike,
+                                ltp: row.call.ltp,
+                                iv: row.call.iv,
+                                oi: row.call.oi,
                               })
                             }
                             className={`py-2.5 px-3 text-right font-semibold cursor-pointer hover:underline text-primary ${
@@ -470,10 +509,13 @@ export default function OptionChainPage() {
                           </td>
                           <td
                             onClick={() =>
-                              setOrderModalStock({
-                                symbol: `${selectedAsset} ${row.strike} PE`,
-                                stockId: `${selectedAsset}_${row.strike}_PE`,
-                                side: "BUY",
+                              setSelectedContract({
+                                contractLabel: `${selectedAsset} ${row.strike} PE (${selectedExpiry})`,
+                                optionType: "PE",
+                                strike: row.strike,
+                                ltp: row.put.ltp,
+                                iv: row.put.iv,
+                                oi: row.put.oi,
                               })
                             }
                             className={`py-2.5 px-3 text-left font-semibold cursor-pointer hover:underline text-error ${
@@ -521,6 +563,71 @@ export default function OptionChainPage() {
           </div>
         </div>
       </div>
+
+      {/* Option Contract Payoff & Simulation Analyzer Modal */}
+      <Modal
+        isOpen={Boolean(selectedContract)}
+        onClose={() => setSelectedContract(null)}
+        title={selectedContract?.contractLabel}
+        description="Simulated Option Contract Metrics"
+      >
+        {selectedContract && (
+          <div className="space-y-4 text-xs">
+            <div className="grid grid-cols-2 gap-3 p-3 rounded-xl bg-slate-50 border border-slate-200 font-mono">
+              <div>
+                <span className="text-slate-500 block">Theoretical Premium</span>
+                <span className="text-sm font-bold text-slate-900">{formatINR(selectedContract.ltp)}</span>
+              </div>
+              <div>
+                <span className="text-slate-500 block">Breakeven at Expiry</span>
+                <span className="text-sm font-bold text-slate-900">
+                  {formatINR(
+                    selectedContract.optionType === "CE"
+                      ? selectedContract.strike + selectedContract.ltp
+                      : selectedContract.strike - selectedContract.ltp
+                  )}
+                </span>
+              </div>
+              <div>
+                <span className="text-slate-500 block">Implied Volatility (IV)</span>
+                <span className="font-semibold text-slate-800">{selectedContract.iv}%</span>
+              </div>
+              <div>
+                <span className="text-slate-500 block">Open Interest (OI)</span>
+                <span className="font-semibold text-slate-800">{selectedContract.oi.toLocaleString("en-IN")}</span>
+              </div>
+            </div>
+
+            <p className="text-slate-600 leading-relaxed">
+              Option chain premiums and Greeks are analytical simulations around spot price{" "}
+              <span className="font-semibold text-slate-900">{formatINR(spotPrice)}</span>. Spot equity paper execution is live on underlying stocks.
+            </p>
+
+            <div className="flex gap-2 justify-end">
+              {(selectedAsset === "RELIANCE" || selectedAsset === "TCS") && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    const asset = selectedAsset;
+                    setSelectedContract(null);
+                    setOrderModalStock({ symbol: asset, stockId: asset, side: "BUY" });
+                  }}
+                  className="px-3.5 py-2 rounded-lg bg-primary text-on-primary font-semibold hover:opacity-90"
+                >
+                  Trade {selectedAsset} Spot
+                </button>
+              )}
+              <button
+                type="button"
+                onClick={() => setSelectedContract(null)}
+                className="px-3.5 py-2 rounded-lg border border-slate-200 text-slate-700 font-semibold hover:bg-slate-50"
+              >
+                Close
+              </button>
+            </div>
+          </div>
+        )}
+      </Modal>
 
       {/* Dynamic OrderPadModal */}
       {orderModalStock && (

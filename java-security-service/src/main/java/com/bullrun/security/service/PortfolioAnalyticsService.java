@@ -5,7 +5,6 @@ import com.bullrun.security.dto.HoldingAnalyticsDto;
 import com.bullrun.security.dto.PnLReportDto;
 import com.bullrun.security.dto.PortfolioSummaryDto;
 import com.bullrun.security.dto.RiskMetricsDto;
-import com.bullrun.security.dto.TradingStatisticsDto;
 import com.bullrun.security.model.Holding;
 import com.bullrun.security.model.MarketPrice;
 import com.bullrun.security.repository.HoldingRepository;
@@ -22,13 +21,16 @@ import java.util.Optional;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.Executor;
 
+/**
+ * Orchestrates concurrent portfolio valuation, P&amp;L calculation, and risk metrics
+ * on the bounded {@code analyticsExecutor} thread pool.
+ */
 @Service
 public class PortfolioAnalyticsService {
 
     private final HoldingRepository holdingRepository;
     private final MarketPriceRepository marketPriceRepository;
     private final PnLCalculator pnLCalculator;
-    private final TradingStatisticsService tradingStatisticsService;
     private final RiskAnalyzer riskAnalyzer;
     private final Executor analyticsExecutor;
 
@@ -36,25 +38,22 @@ public class PortfolioAnalyticsService {
         HoldingRepository holdingRepository,
         MarketPriceRepository marketPriceRepository,
         PnLCalculator pnLCalculator,
-        TradingStatisticsService tradingStatisticsService,
         RiskAnalyzer riskAnalyzer,
         @Qualifier("analyticsExecutor") Executor analyticsExecutor
     ) {
         this.holdingRepository = holdingRepository;
         this.marketPriceRepository = marketPriceRepository;
         this.pnLCalculator = pnLCalculator;
-        this.tradingStatisticsService = tradingStatisticsService;
         this.riskAnalyzer = riskAnalyzer;
         this.analyticsExecutor = analyticsExecutor;
     }
 
     /**
      * Calculates complete portfolio summary and analytics using parallel CompletableFutures
-     * for independent valuation, P&L, trading stats, and risk metrics.
+     * for independent valuation, P&amp;L, and risk metrics.
      */
     @Transactional(readOnly = true)
     public PortfolioSummaryDto getPortfolioAnalytics(String userId) {
-        // Concurrently run independent calculations
         CompletableFuture<PortfolioValuation> valuationFuture = CompletableFuture.supplyAsync(
             () -> computeValuation(userId), analyticsExecutor
         );
@@ -67,12 +66,7 @@ public class PortfolioAnalyticsService {
             () -> riskAnalyzer.analyzeRisk(userId), analyticsExecutor
         );
 
-        CompletableFuture<TradingStatisticsDto> statsFuture = CompletableFuture.supplyAsync(
-            () -> tradingStatisticsService.calculateStatistics(userId), analyticsExecutor
-        );
-
-        // Await all independent calculations
-        CompletableFuture.allOf(valuationFuture, pnlFuture, riskFuture, statsFuture).join();
+        CompletableFuture.allOf(valuationFuture, pnlFuture, riskFuture).join();
 
         PortfolioValuation valuation = valuationFuture.join();
         PnLReportDto pnl = pnlFuture.join();
@@ -156,7 +150,6 @@ public class PortfolioAnalyticsService {
             holdingDtos.add(dto);
         }
 
-        // Calculate portfolio weights and asset allocations
         for (HoldingAnalyticsDto dto : holdingDtos) {
             BigDecimal weight = BigDecimal.ZERO;
             if (totalMarketValue.compareTo(BigDecimal.ZERO) > 0) {
@@ -175,7 +168,6 @@ public class PortfolioAnalyticsService {
             ));
         }
 
-        // Sort allocations descending
         allocations.sort((a, b) -> b.getAllocationPercentage().compareTo(a.getAllocationPercentage()));
 
         String largestHolding = "None";

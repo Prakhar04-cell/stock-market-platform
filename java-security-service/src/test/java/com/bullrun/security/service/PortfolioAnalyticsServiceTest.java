@@ -3,19 +3,20 @@ package com.bullrun.security.service;
 import com.bullrun.security.dto.PnLReportDto;
 import com.bullrun.security.dto.PortfolioSummaryDto;
 import com.bullrun.security.dto.RiskMetricsDto;
-import com.bullrun.security.dto.TradingStatisticsDto;
 import com.bullrun.security.model.Holding;
 import com.bullrun.security.model.MarketPrice;
 import com.bullrun.security.model.Stock;
 import com.bullrun.security.repository.HoldingRepository;
 import com.bullrun.security.repository.MarketPriceRepository;
 import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
 import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
 
 import java.math.BigDecimal;
+import java.util.Collections;
 import java.util.List;
 import java.util.Optional;
 import java.util.concurrent.ForkJoinPool;
@@ -24,6 +25,7 @@ import static org.junit.jupiter.api.Assertions.*;
 import static org.mockito.Mockito.*;
 
 @ExtendWith(MockitoExtension.class)
+@DisplayName("PortfolioAnalyticsService Unit Tests")
 class PortfolioAnalyticsServiceTest {
 
     @Mock
@@ -36,9 +38,6 @@ class PortfolioAnalyticsServiceTest {
     private PnLCalculator pnLCalculator;
 
     @Mock
-    private TradingStatisticsService tradingStatisticsService;
-
-    @Mock
     private RiskAnalyzer riskAnalyzer;
 
     private PortfolioAnalyticsService service;
@@ -49,7 +48,6 @@ class PortfolioAnalyticsServiceTest {
             holdingRepository,
             marketPriceRepository,
             pnLCalculator,
-            tradingStatisticsService,
             riskAnalyzer,
             ForkJoinPool.commonPool()
         );
@@ -78,8 +76,6 @@ class PortfolioAnalyticsServiceTest {
         riskMock.setDiversificationIndicator("HIGH CONCENTRATION");
         when(riskAnalyzer.analyzeRisk(userId)).thenReturn(riskMock);
 
-        when(tradingStatisticsService.calculateStatistics(userId)).thenReturn(new TradingStatisticsDto());
-
         PortfolioSummaryDto summary = service.getPortfolioAnalytics(userId);
 
         assertNotNull(summary);
@@ -89,5 +85,28 @@ class PortfolioAnalyticsServiceTest {
         assertEquals(1, summary.getNumberOfHoldings());
         assertEquals("TCS", summary.getLargestHolding());
         assertEquals("HIGH CONCENTRATION", summary.getDiversificationIndicator());
+    }
+
+    @Test
+    @DisplayName("Empty holdings portfolio returns zero valuation and 'None' largest holding")
+    void testEmptyHoldingsPortfolioAnalytics() {
+        String userId = "usr-empty";
+        when(holdingRepository.findActiveHoldingsByUserId(userId)).thenReturn(Collections.emptyList());
+
+        PnLReportDto pnlMock = new PnLReportDto();
+        pnlMock.setUnrealizedPnl(BigDecimal.ZERO);
+        pnlMock.setProfitPercentage(BigDecimal.ZERO);
+        when(pnLCalculator.calculatePnL(userId)).thenReturn(pnlMock);
+
+        RiskMetricsDto riskMock = RiskMetricsDto.notApplicable(userId, "No holdings");
+        when(riskAnalyzer.analyzeRisk(userId)).thenReturn(riskMock);
+
+        PortfolioSummaryDto summary = service.getPortfolioAnalytics(userId);
+
+        assertNotNull(summary);
+        assertEquals(0, summary.getNumberOfHoldings());
+        assertEquals("None", summary.getLargestHolding());
+        assertEquals("N/A", summary.getDiversificationIndicator());
+        assertEquals(0, summary.getTotalInvestedAmount().compareTo(BigDecimal.ZERO));
     }
 }

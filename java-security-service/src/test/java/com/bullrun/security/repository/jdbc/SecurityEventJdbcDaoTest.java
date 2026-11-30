@@ -1,5 +1,6 @@
 package com.bullrun.security.repository.jdbc;
 
+import com.bullrun.security.exception.DatabaseOperationException;
 import com.bullrun.security.model.EventSeverity;
 import com.bullrun.security.model.SecurityEvent;
 import com.bullrun.security.model.SecurityEventType;
@@ -12,17 +13,20 @@ import org.springframework.test.context.ActiveProfiles;
 import org.springframework.transaction.annotation.Transactional;
 
 import javax.sql.DataSource;
+import java.sql.SQLException;
 import java.time.Instant;
 import java.util.List;
 import java.util.Optional;
 import java.util.UUID;
 
 import static org.junit.jupiter.api.Assertions.*;
+import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.when;
 
 @SpringBootTest
 @ActiveProfiles("test")
 @Transactional
-@DisplayName("PART D & E: JDBC Connectivity & Database Operation Classes (CRUD via PreparedStatement)")
+@DisplayName("PART D & E: JDBC Connectivity & Database Operation Classes (CRUD & Edge Cases)")
 class SecurityEventJdbcDaoTest {
 
     @Autowired
@@ -36,7 +40,7 @@ class SecurityEventJdbcDaoTest {
     }
 
     @Test
-    @DisplayName("JDBC INSERT & SELECT: Parameterized PreparedStatement successfully persists and retrieves an event")
+    @DisplayName("JDBC INSERT & SELECT: Parameterized PreparedStatement persists and retrieves an event")
     void testJdbcInsertAndSelectById() {
         String eventId = UUID.randomUUID().toString();
         SecurityEvent event = new SecurityEvent();
@@ -53,12 +57,10 @@ class SecurityEventJdbcDaoTest {
         event.setUserAgent("BullrunJdbcTestRunner/1.0");
         event.setMetadata("{\"orderType\":\"MARKET\",\"symbol\":\"TATAMOTORS\"}");
 
-        // 1. Parameterized INSERT
         SecurityEvent saved = jdbcDao.save(event);
         assertNotNull(saved);
         assertEquals(eventId, saved.getId());
 
-        // 2. Parameterized SELECT by Primary Key
         Optional<SecurityEvent> retrievedOpt = jdbcDao.findById(eventId);
         assertTrue(retrievedOpt.isPresent(), "Event must be retrieved via parameterized SELECT query");
 
@@ -72,7 +74,7 @@ class SecurityEventJdbcDaoTest {
     }
 
     @Test
-    @DisplayName("JDBC UPDATE: Parameterized PreparedStatement successfully updates status and reason")
+    @DisplayName("JDBC UPDATE: Parameterized PreparedStatement updates status and reason")
     void testJdbcUpdateStatus() {
         String eventId = UUID.randomUUID().toString();
         SecurityEvent event = new SecurityEvent();
@@ -88,7 +90,6 @@ class SecurityEventJdbcDaoTest {
 
         jdbcDao.save(event);
 
-        // Parameterized UPDATE
         boolean updated = jdbcDao.updateStatus(eventId, "RESOLVED_AUTO", "Rate limit window cleared");
         assertTrue(updated, "PreparedStatement UPDATE must affect at least 1 row");
 
@@ -99,7 +100,7 @@ class SecurityEventJdbcDaoTest {
     }
 
     @Test
-    @DisplayName("JDBC DELETE: Parameterized PreparedStatement successfully removes row by ID")
+    @DisplayName("JDBC DELETE: Parameterized PreparedStatement removes row by ID")
     void testJdbcDeleteById() {
         String eventId = UUID.randomUUID().toString();
         SecurityEvent event = new SecurityEvent();
@@ -115,7 +116,6 @@ class SecurityEventJdbcDaoTest {
         jdbcDao.save(event);
         assertTrue(jdbcDao.findById(eventId).isPresent());
 
-        // Parameterized DELETE
         boolean deleted = jdbcDao.deleteById(eventId);
         assertTrue(deleted, "PreparedStatement DELETE must succeed");
 
@@ -149,5 +149,51 @@ class SecurityEventJdbcDaoTest {
 
         List<SecurityEvent> page = jdbcDao.findAll(2, 0);
         assertEquals(2, page.size(), "LIMIT 2 must return exactly 2 rows");
+
+        List<SecurityEvent> filtered = jdbcDao.findByEventType(SecurityEventType.ADMIN_ACCESS, 10);
+        assertFalse(filtered.isEmpty());
+        assertTrue(filtered.stream().allMatch(e -> e.getEventType() == SecurityEventType.ADMIN_ACCESS));
+    }
+
+    @Test
+    @DisplayName("Edge Cases: Null/blank IDs, null event, null filter, and boundary limits handled safely")
+    void testJdbcEdgeCasesAndBoundaryValidation() {
+        assertThrows(IllegalArgumentException.class, () -> jdbcDao.save(null));
+        assertTrue(jdbcDao.findById(null).isEmpty());
+        assertTrue(jdbcDao.findById("   ").isEmpty());
+        assertTrue(jdbcDao.findById("non-existent-id").isEmpty());
+
+        assertFalse(jdbcDao.updateStatus(null, "RESOLVED", "reason"));
+        assertFalse(jdbcDao.updateStatus("  ", "RESOLVED", "reason"));
+        assertFalse(jdbcDao.updateStatus("some-id", null, "reason"));
+        assertFalse(jdbcDao.updateStatus("some-id", "  ", "reason"));
+        assertFalse(jdbcDao.updateStatus("non-existent-id", "RESOLVED", "reason"));
+
+        assertFalse(jdbcDao.deleteById(null));
+        assertFalse(jdbcDao.deleteById("  "));
+        assertFalse(jdbcDao.deleteById("non-existent-id"));
+
+        // Boundary pagination (negative limit/offset clamped cleanly without SQL syntax failure)
+        assertNotNull(jdbcDao.findAll(-5, -10));
+        assertNotNull(jdbcDao.findByEventType(null, 5));
+        assertEquals(jdbcDao.countEvents(), jdbcDao.countBySeverity(null));
+    }
+
+    @Test
+    @DisplayName("SQL Failure Recovery: SQLException translates cleanly to DatabaseOperationException")
+    void testSqlExceptionRecovery() throws SQLException {
+        DataSource failingDs = mock(DataSource.class);
+        when(failingDs.getConnection()).thenThrow(new SQLException("Simulated DB outage"));
+
+        SecurityEventJdbcDao failingDao = new SecurityEventJdbcDaoImpl(failingDs);
+        SecurityEvent sample = new SecurityEvent();
+        sample.setEndpoint("/test");
+
+        assertThrows(DatabaseOperationException.class, () -> failingDao.save(sample));
+        assertThrows(DatabaseOperationException.class, () -> failingDao.findById("abc"));
+        assertThrows(DatabaseOperationException.class, () -> failingDao.findAll(10, 0));
+        assertThrows(DatabaseOperationException.class, () -> failingDao.updateStatus("abc", "OK", "reason"));
+        assertThrows(DatabaseOperationException.class, () -> failingDao.deleteById("abc"));
+        assertThrows(DatabaseOperationException.class, failingDao::countEvents);
     }
 }

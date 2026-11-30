@@ -21,6 +21,10 @@ interface WatchlistItem {
     symbol: string;
     name: string;
     exchange_code?: string;
+    ltp?: number | string | null;
+    day_change?: number | string | null;
+    day_change_percent?: number | string | null;
+    volume?: number | null;
   };
   name?: string;
   exchange?: string;
@@ -37,6 +41,40 @@ interface WatchlistData {
   id: string;
   name: string;
   items: WatchlistItem[];
+}
+
+function normalizeWatchlistData(rawList: any[]): WatchlistData[] {
+  return (rawList || []).map((wl) => ({
+    id: String(wl.id),
+    name: String(wl.name || "Watchlist"),
+    items: (wl.items || []).map((item: any) => {
+      const s = item.stock || {};
+      const sym = String(s.symbol || item.symbol || "").toUpperCase();
+      const rawLtp = s.ltp ?? item.price;
+      const numLtp = rawLtp !== undefined && rawLtp !== null && Number(rawLtp) > 0 ? Number(rawLtp) : undefined;
+      return {
+        id: String(item.id),
+        stock_id: String(item.stock_id || s.id || sym),
+        symbol: sym,
+        stock: s.symbol ? s : undefined,
+        name: s.name || item.name || sym,
+        exchange: s.exchange_code || item.exchange || "NSE",
+        price: numLtp,
+        change: s.day_change !== undefined && s.day_change !== null ? Number(s.day_change) : item.change,
+        change_percent:
+          s.day_change_percent !== undefined && s.day_change_percent !== null
+            ? Number(s.day_change_percent)
+            : item.change_percent,
+        volume:
+          s.volume !== undefined && s.volume !== null
+            ? Number(s.volume).toLocaleString("en-IN")
+            : item.volume,
+        market_cap: item.market_cap,
+        range_low: item.range_low,
+        range_high: item.range_high,
+      };
+    }),
+  }));
 }
 
 export default function WatchlistPage() {
@@ -57,6 +95,8 @@ export default function WatchlistPage() {
   const [searchResults, setSearchResults] = useState<any[]>([]);
   const [isSearching, setIsSearching] = useState(false);
   const [actionsMenuOpen, setActionsMenuOpen] = useState(false);
+  const [confirmDeleteOpen, setConfirmDeleteOpen] = useState(false);
+  const [actionBanner, setActionBanner] = useState<{ type: "error" | "success"; text: string } | null>(null);
 
   // Filter & Sort
   const [filterQuery, setFilterQuery] = useState("");
@@ -74,205 +114,50 @@ export default function WatchlistPage() {
   const loadWatchlists = useCallback(async () => {
     setIsLoading(true);
     try {
-      const data = await apiRequest<WatchlistData[]>("/api/v1/watchlists");
-      if (data && data.length > 0) {
-        setWatchlists(data);
-        if (!activeWatchlistId) {
-          setActiveWatchlistId(data[0].id);
-        }
+      const rawData = await apiRequest<any[]>("/api/v1/watchlists");
+      const data = normalizeWatchlistData(rawData || []);
+      setWatchlists(data);
+      setActiveWatchlistId((prev) =>
+        prev && data.some((w) => w.id === prev) ? prev : (data[0]?.id ?? null)
+      );
 
-        // Fetch quotes
-        const allSymbols = Array.from(
-          new Set(
-            data.flatMap((w) =>
-              w.items.map((i) => i.symbol || i.stock?.symbol).filter((s): s is string => Boolean(s))
-            )
+      // Fetch quotes
+      const allSymbols = Array.from(
+        new Set(
+          data.flatMap((w) =>
+            w.items.map((i) => i.symbol).filter((s): s is string => Boolean(s))
           )
-        );
+        )
+      );
 
-        if (allSymbols.length > 0) {
-          try {
-            const quotes = await apiRequest<Record<string, any>>(
-              `/api/v1/market/quotes?symbols=${encodeURIComponent(allSymbols.join(","))}`
-            );
-            if (quotes) {
-              const mapped: Record<string, { ltp: number; change: number; change_percent: number }> = {};
-              Object.entries(quotes).forEach(([sym, q]: [string, any]) => {
-                if (q && q.ltp) {
-                  mapped[sym.toUpperCase()] = {
-                    ltp: Number(q.ltp),
-                    change: Number(q.change || 0),
-                    change_percent: Number(q.change_percent || 0),
-                  };
-                }
-              });
-              setLiveQuotes(mapped);
-            }
-          } catch {
-            // Silently fall back
+      if (allSymbols.length > 0) {
+        try {
+          const quotes = await apiRequest<Record<string, any>>(
+            `/api/v1/market/quotes?symbols=${encodeURIComponent(allSymbols.join(","))}`
+          );
+          if (quotes) {
+            const mapped: Record<string, { ltp: number; change: number; change_percent: number }> = {};
+            Object.entries(quotes).forEach(([sym, q]: [string, any]) => {
+              if (q && Number(q.ltp) > 0) {
+                mapped[sym.toUpperCase()] = {
+                  ltp: Number(q.ltp),
+                  change: Number(q.change || 0),
+                  change_percent: Number(q.change_percent || 0),
+                };
+              }
+            });
+            setLiveQuotes(mapped);
           }
+        } catch {
+          // Silently continue with backend stock quotes
         }
-      } else {
-        // Fallback default watchlists
-        const defaultLists: WatchlistData[] = [
-          {
-            id: "wl-1",
-            name: "My Watchlist",
-            items: [
-              {
-                id: "item-1",
-                symbol: "RELIANCE",
-                name: "Reliance Industries Ltd.",
-                exchange: "NSE",
-                price: 2845.5,
-                change: 34.25,
-                change_percent: 1.22,
-                volume: "42.5 L",
-                market_cap: "₹19.24 L Cr",
-                range_low: 2220,
-                range_high: 3024,
-              },
-              {
-                id: "item-2",
-                symbol: "TCS",
-                name: "Tata Consultancy Services Ltd.",
-                exchange: "NSE",
-                price: 3912.4,
-                change: 45.1,
-                change_percent: 1.17,
-                volume: "18.2 L",
-                market_cap: "₹14.15 L Cr",
-                range_low: 3310,
-                range_high: 4254,
-              },
-              {
-                id: "item-3",
-                symbol: "HDFCBANK",
-                name: "HDFC Bank Limited",
-                exchange: "NSE",
-                price: 1684.2,
-                change: 18.4,
-                change_percent: 1.1,
-                volume: "84.2 L",
-                market_cap: "₹12.80 L Cr",
-                range_low: 1363,
-                range_high: 1794,
-              },
-              {
-                id: "item-4",
-                symbol: "INFY",
-                name: "Infosys Limited",
-                exchange: "BSE",
-                price: 1620.4,
-                change: -12.3,
-                change_percent: -0.75,
-                volume: "38.9 L",
-                market_cap: "₹6.72 L Cr",
-                range_low: 1358,
-                range_high: 1953,
-              },
-              {
-                id: "item-5",
-                symbol: "SBIN",
-                name: "State Bank of India",
-                exchange: "NSE",
-                price: 812.3,
-                change: -4.5,
-                change_percent: -0.55,
-                volume: "112.5 L",
-                market_cap: "₹7.24 L Cr",
-                range_low: 543,
-                range_high: 896,
-              },
-              {
-                id: "item-6",
-                symbol: "TATAMOTORS",
-                name: "Tata Motors Limited",
-                exchange: "NSE",
-                price: 948.5,
-                change: 22.8,
-                change_percent: 2.46,
-                volume: "64.1 L",
-                market_cap: "₹3.48 L Cr",
-                range_low: 600,
-                range_high: 1179,
-              },
-            ],
-          },
-          {
-            id: "wl-2",
-            name: "🔥 Trending",
-            items: [
-              {
-                id: "item-201",
-                symbol: "ZOMATO",
-                name: "Zomato Ltd",
-                exchange: "NSE",
-                price: 245.8,
-                change: 14.8,
-                change_percent: 6.4,
-                volume: "320 L",
-                market_cap: "₹2.15 L Cr",
-                range_low: 98,
-                range_high: 298,
-              },
-              {
-                id: "item-202",
-                symbol: "BEL",
-                name: "Bharat Electronics Ltd",
-                exchange: "NSE",
-                price: 312.4,
-                change: 16.2,
-                change_percent: 5.47,
-                volume: "142 L",
-                market_cap: "₹2.28 L Cr",
-                range_low: 124,
-                range_high: 340,
-              },
-            ],
-          },
-          {
-            id: "wl-3",
-            name: "Banking & Finance",
-            items: [
-              {
-                id: "item-301",
-                symbol: "ICICIBANK",
-                name: "ICICI Bank Ltd",
-                exchange: "NSE",
-                price: 1140.6,
-                change: 14.2,
-                change_percent: 1.26,
-                volume: "61 L",
-                market_cap: "₹8.02 L Cr",
-                range_low: 912,
-                range_high: 1332,
-              },
-              {
-                id: "item-302",
-                symbol: "KOTAKBANK",
-                name: "Kotak Mahindra Bank",
-                exchange: "NSE",
-                price: 1820.5,
-                change: 12.1,
-                change_percent: 0.67,
-                volume: "24 L",
-                market_cap: "₹3.62 L Cr",
-                range_low: 1544,
-                range_high: 1920,
-              },
-            ],
-          },
-        ];
-        setWatchlists(defaultLists);
-        setActiveWatchlistId("wl-1");
       }
-    } catch {
-      // Fallback
+    } catch (err: any) {
+      setActionBanner({ type: "error", text: err?.message || "Failed to load watchlists. Sign in to view saved watchlists." });
     } finally {
       setIsLoading(false);
     }
-  }, [activeWatchlistId]);
+  }, []);
 
   useEffect(() => {
     loadWatchlists();
@@ -337,63 +222,64 @@ export default function WatchlistPage() {
   const handleCreateWatchlist = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!newWatchlistName.trim()) return;
+    setActionBanner(null);
     try {
-      const res = await apiRequest<WatchlistData>("/api/v1/watchlists", {
+      const res = await apiRequest<any>("/api/v1/watchlists", {
         method: "POST",
         body: { name: newWatchlistName.trim() },
       });
       if (res?.id) {
-        setWatchlists((prev) => [...prev, { ...res, items: [] }]);
-        setActiveWatchlistId(res.id);
+        const normalized = normalizeWatchlistData([res])[0];
+        setWatchlists((prev) => [...prev, normalized]);
+        setActiveWatchlistId(normalized.id);
+        setActionBanner({ type: "success", text: `Watchlist "${normalized.name}" created.` });
       }
-    } catch {
-      // Local fallback
-      const newWl: WatchlistData = {
-        id: `wl-${Date.now()}`,
-        name: newWatchlistName.trim(),
-        items: [],
-      };
-      setWatchlists((prev) => [...prev, newWl]);
-      setActiveWatchlistId(newWl.id);
-    } finally {
       setNewWatchlistName("");
       setCreateModalOpen(false);
+    } catch (err: any) {
+      setActionBanner({ type: "error", text: err?.message || "Failed to create watchlist." });
     }
   };
 
   // Delete Watchlist
   const handleDeleteWatchlist = async () => {
     if (!activeWatchlist) return;
-    if (!confirm(`Are you sure you want to delete "${activeWatchlist.name}"?`)) return;
+    setActionBanner(null);
     try {
       await apiRequest(`/api/v1/watchlists/${activeWatchlist.id}`, { method: "DELETE" });
-      setWatchlists((prev) => prev.filter((w) => w.id !== activeWatchlist.id));
-      setActiveWatchlistId(watchlists[0]?.id || null);
-    } catch {
-      setWatchlists((prev) => prev.filter((w) => w.id !== activeWatchlist.id));
-      setActiveWatchlistId(watchlists[0]?.id || null);
+      setWatchlists((prev) => {
+        const remaining = prev.filter((w) => w.id !== activeWatchlist.id);
+        setActiveWatchlistId(remaining[0]?.id || null);
+        return remaining;
+      });
+      setActionBanner({ type: "success", text: `Deleted "${activeWatchlist.name}".` });
+    } catch (err: any) {
+      setActionBanner({ type: "error", text: err?.message || "Failed to delete watchlist." });
     } finally {
+      setConfirmDeleteOpen(false);
       setActionsMenuOpen(false);
     }
   };
 
   // Remove Stock from Watchlist
-  const handleRemoveStock = async (itemId: string, symbol: string) => {
+  const handleRemoveStock = async (itemId: string, stockId: string | undefined, symbol: string) => {
     if (!activeWatchlist) return;
+    setActionBanner(null);
     try {
-      await apiRequest(`/api/v1/watchlists/${activeWatchlist.id}/items/${itemId}`, {
-        method: "DELETE",
-      });
-    } catch {
-      // Ignore
+      await apiRequest(
+        `/api/v1/watchlists/${activeWatchlist.id}/items/${encodeURIComponent(stockId || itemId)}`,
+        { method: "DELETE" }
+      );
+      setWatchlists((prev) =>
+        prev.map((w) =>
+          w.id === activeWatchlist.id
+            ? { ...w, items: w.items.filter((i) => i.id !== itemId && i.symbol !== symbol) }
+            : w
+        )
+      );
+    } catch (err: any) {
+      setActionBanner({ type: "error", text: err?.message || `Failed to remove ${symbol}.` });
     }
-    setWatchlists((prev) =>
-      prev.map((w) =>
-        w.id === activeWatchlist.id
-          ? { ...w, items: w.items.filter((i) => i.id !== itemId && i.symbol !== symbol) }
-          : w
-      )
-    );
   };
 
   // Search Stocks for Adding
@@ -417,57 +303,45 @@ export default function WatchlistPage() {
   // Add stock to active watchlist
   const handleAddStock = async (stock: any) => {
     if (!activeWatchlist) return;
-    const sym = stock.symbol.toUpperCase();
+    const sym = String(stock.symbol || "").toUpperCase();
+    const targetStockId = stock.id || sym;
+    setActionBanner(null);
     try {
-      await apiRequest(`/api/v1/watchlists/${activeWatchlist.id}/items`, {
+      const updated = await apiRequest<any>(`/api/v1/watchlists/${activeWatchlist.id}/items`, {
         method: "POST",
-        body: { symbol: sym },
+        body: { stock_id: targetStockId },
       });
-    } catch {
-      // Local fallback
+      if (updated?.items) {
+        const normalized = normalizeWatchlistData([updated])[0];
+        setWatchlists((prev) => prev.map((w) => (w.id === normalized.id ? normalized : w)));
+      } else {
+        await loadWatchlists();
+      }
+      setAddStockModalOpen(false);
+      setStockSearchQuery("");
+      setActionBanner({ type: "success", text: `Added ${sym} to ${activeWatchlist.name}.` });
+    } catch (err: any) {
+      setActionBanner({ type: "error", text: err?.message || `Failed to add ${sym} to watchlist.` });
     }
-
-    const newItem: WatchlistItem = {
-      id: `item-${Date.now()}`,
-      symbol: sym,
-      name: stock.name || sym,
-      exchange: stock.exchange_code || "NSE",
-      price: 1450.0,
-      change: 12.5,
-      change_percent: 0.85,
-      volume: "14.2 L",
-      market_cap: "₹1.85 L Cr",
-      range_low: 1200,
-      range_high: 1600,
-    };
-
-    setWatchlists((prev) =>
-      prev.map((w) =>
-        w.id === activeWatchlist.id ? { ...w, items: [...w.items, newItem] } : w
-      )
-    );
-    setAddStockModalOpen(false);
-    setStockSearchQuery("");
   };
 
   // Export CSV
   const exportCSV = () => {
     if (!activeWatchlist) return;
-    const headers = ["Symbol", "Company Name", "Exchange", "LTP", "Change", "Change %", "Volume", "Market Cap"];
+    const headers = ["Symbol", "Company Name", "Exchange", "LTP", "Change", "Change %", "Volume"];
     const rows = displayedItems.map((i) => {
       const q = liveQuotes[i.symbol.toUpperCase()];
-      const ltp = q?.ltp ?? i.price ?? 0;
+      const ltp = q?.ltp ?? i.price;
       const chg = q?.change ?? i.change ?? 0;
       const chgPct = q?.change_percent ?? i.change_percent ?? 0;
       return [
         i.symbol,
         `"${i.name || i.stock?.name || i.symbol}"`,
         i.exchange || "NSE",
-        ltp.toFixed(2),
+        ltp !== undefined ? ltp.toFixed(2) : "—",
         chg.toFixed(2),
         `${chgPct.toFixed(2)}%`,
         i.volume || "N/A",
-        i.market_cap || "N/A",
       ];
     });
 
@@ -520,6 +394,20 @@ export default function WatchlistPage() {
 
       {/* Main Content Layout */}
       <div className="px-space-lg lg:px-space-xl py-space-lg flex flex-col gap-space-lg">
+        {actionBanner && (
+          <div
+            className={`px-4 py-2.5 rounded-xl text-xs font-medium flex items-center justify-between border ${
+              actionBanner.type === "success"
+                ? "bg-emerald-50 text-emerald-700 border-emerald-200"
+                : "bg-rose-50 text-rose-700 border-rose-200"
+            }`}
+          >
+            <span>{actionBanner.text}</span>
+            <button type="button" onClick={() => setActionBanner(null)} className="ml-3 underline text-[11px]">
+              Dismiss
+            </button>
+          </div>
+        )}
         {/* Watchlist Tabs & Actions Bar */}
         <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-space-md">
           {/* Tabs */}
@@ -606,6 +494,7 @@ export default function WatchlistPage() {
               {actionsMenuOpen && (
                 <div className="absolute right-0 mt-2 w-48 bg-surface-container-lowest rounded-xl shadow-xl py-1 z-20 border border-outline-variant/20">
                   <button
+                    type="button"
                     onClick={exportCSV}
                     className="w-full text-left px-space-md py-2 text-body-md text-on-surface hover:bg-surface-container flex items-center gap-space-sm"
                   >
@@ -613,7 +502,11 @@ export default function WatchlistPage() {
                     <span>Export CSV</span>
                   </button>
                   <button
-                    onClick={handleDeleteWatchlist}
+                    type="button"
+                    onClick={() => {
+                      setActionsMenuOpen(false);
+                      setConfirmDeleteOpen(true);
+                    }}
                     className="w-full text-left px-space-md py-2 text-body-md text-error hover:bg-error-container/30 flex items-center gap-space-sm"
                   >
                     <span className="material-symbols-outlined text-[16px]">delete</span>
@@ -642,19 +535,31 @@ export default function WatchlistPage() {
                 </tr>
               </thead>
               <tbody className="divide-y divide-outline-variant/10 text-tabular-data">
-                {displayedItems.map((item) => {
+                {displayedItems.length === 0 ? (
+                  <tr>
+                    <td colSpan={8} className="py-12 px-6 text-center text-outline text-sm">
+                      {isLoading
+                        ? "Loading your saved watchlists..."
+                        : watchlists.length === 0
+                        ? "You have no watchlists yet. Click \"+ New\" above to create one."
+                        : "This watchlist has no instruments yet. Add a ticker to track live quotes."}
+                    </td>
+                  </tr>
+                ) : (
+                  displayedItems.map((item) => {
                   const q = liveQuotes[item.symbol.toUpperCase()];
-                  const ltp = q?.ltp ?? item.price ?? 2845.5;
-                  const chg = q?.change ?? item.change ?? 34.25;
-                  const chgPct = q?.change_percent ?? item.change_percent ?? 1.22;
+                  const ltp = q?.ltp ?? item.price;
+                  const chg = q?.change ?? item.change ?? 0;
+                  const chgPct = q?.change_percent ?? item.change_percent ?? 0;
                   const isPositive = chgPct >= 0;
 
-                  const rangeLow = item.range_low ?? ltp * 0.78;
-                  const rangeHigh = item.range_high ?? ltp * 1.15;
-                  const rangePct = Math.min(
-                    100,
-                    Math.max(0, Math.round(((ltp - rangeLow) / (rangeHigh - rangeLow)) * 100))
-                  );
+                  const hasLtp = ltp !== undefined && ltp > 0;
+                  const rangeLow = hasLtp ? (item.range_low ?? ltp * 0.78) : 0;
+                  const rangeHigh = hasLtp ? (item.range_high ?? ltp * 1.15) : 0;
+                  const rangePct =
+                    hasLtp && rangeHigh > rangeLow
+                      ? Math.min(100, Math.max(0, Math.round(((ltp - rangeLow) / (rangeHigh - rangeLow)) * 100)))
+                      : 0;
 
                   return (
                     <tr key={item.id} className="hover:bg-surface-container-low/50 transition-colors group">
@@ -682,7 +587,7 @@ export default function WatchlistPage() {
                         </span>
                       </td>
                       <td className="py-3.5 px-space-md text-right font-headline-sm text-on-surface font-semibold">
-                        {formatINR(ltp)}
+                        {hasLtp ? formatINR(ltp) : "—"}
                       </td>
                       <td className="py-3.5 px-space-md text-right">
                         <div
@@ -708,17 +613,17 @@ export default function WatchlistPage() {
                         </div>
                       </td>
                       <td className="py-3.5 px-space-md text-right text-on-surface-variant">
-                        {item.volume || "42.5 L"}
+                        {item.volume || "—"}
                       </td>
                       <td className="py-3.5 px-space-md text-right text-on-surface-variant">
-                        {item.market_cap || "₹19.24 L Cr"}
+                        {item.market_cap || "—"}
                       </td>
                       <td className="py-3.5 px-space-md">
                         <div className="w-36 flex flex-col gap-1">
                           <div className="flex justify-between text-body-sm text-outline">
-                            <span>{Math.round(rangeLow)}</span>
-                            <span className="text-on-surface font-medium">{rangePct}%</span>
-                            <span>{Math.round(rangeHigh)}</span>
+                            <span>{hasLtp ? Math.round(rangeLow) : "—"}</span>
+                            <span className="text-on-surface font-medium">{hasLtp ? `${rangePct}%` : "—"}</span>
+                            <span>{hasLtp ? Math.round(rangeHigh) : "—"}</span>
                           </div>
                           <div className="w-full bg-surface-container h-1.5 rounded-full overflow-hidden">
                             <div
@@ -731,6 +636,7 @@ export default function WatchlistPage() {
                       <td className="py-3.5 px-space-md text-center">
                         <div className="flex items-center justify-center gap-2">
                           <button
+                            type="button"
                             onClick={() =>
                               setOrderModalStock({
                                 symbol: item.symbol,
@@ -744,6 +650,7 @@ export default function WatchlistPage() {
                             Buy
                           </button>
                           <button
+                            type="button"
                             onClick={() =>
                               setOrderModalStock({
                                 symbol: item.symbol,
@@ -757,7 +664,8 @@ export default function WatchlistPage() {
                             Sell
                           </button>
                           <button
-                            onClick={() => handleRemoveStock(item.id, item.symbol)}
+                            type="button"
+                            onClick={() => handleRemoveStock(item.id, item.stock_id, item.symbol)}
                             className="p-1 text-outline hover:text-error transition-colors"
                             title="Remove from watchlist"
                           >
@@ -767,7 +675,7 @@ export default function WatchlistPage() {
                       </td>
                     </tr>
                   );
-                })}
+                }))}
               </tbody>
             </table>
           </div>
@@ -870,6 +778,34 @@ export default function WatchlistPage() {
                   Type at least 2 characters to search Indian equities
                 </div>
               )}
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Modal: Confirm Watchlist Deletion */}
+      {confirmDeleteOpen && activeWatchlist && (
+        <div className="fixed inset-0 z-50 bg-black/40 backdrop-blur-sm flex items-center justify-center p-4">
+          <div className="bg-surface-container-lowest p-space-xl rounded-2xl max-w-md w-full shadow-2xl border border-outline-variant/30 flex flex-col gap-space-md">
+            <h3 className="font-headline-md text-on-surface font-semibold">Delete Watchlist?</h3>
+            <p className="font-body-sm text-on-surface-variant">
+              This will permanently remove &quot;{activeWatchlist.name}&quot; and its tracked items.
+            </p>
+            <div className="flex items-center justify-end gap-space-sm mt-space-sm">
+              <button
+                type="button"
+                onClick={() => setConfirmDeleteOpen(false)}
+                className="px-space-md py-space-sm text-label-md text-on-surface hover:bg-surface-container rounded-lg transition-colors"
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                onClick={handleDeleteWatchlist}
+                className="px-space-md py-space-sm bg-error text-on-error rounded-lg text-label-md font-semibold hover:opacity-90 transition-opacity shadow-sm"
+              >
+                Delete Watchlist
+              </button>
             </div>
           </div>
         </div>

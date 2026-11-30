@@ -17,6 +17,7 @@ export interface MobileOrderData {
   price?: number;
   average_execution_price?: number;
   status: string;
+  rejection_reason?: string | null;
   created_at: string;
 }
 
@@ -25,6 +26,7 @@ interface MobileOrdersViewProps {
   isLoading?: boolean;
   onNewOrder: () => void;
   onCancelOrder: (id: string) => void;
+  onModifyOrder?: (id: string) => void;
   cancellingId?: string | null;
 }
 
@@ -33,10 +35,13 @@ export function MobileOrdersView({
   isLoading = false,
   onNewOrder,
   onCancelOrder,
+  onModifyOrder,
   cancellingId,
 }: MobileOrdersViewProps) {
   const [searchQuery, setSearchQuery] = useState("");
   const [activeTab, setActiveTab] = useState<"all" | "open" | "completed" | "cancelled" | "rejected">("all");
+  const [sideFilter, setSideFilter] = useState<"ALL" | "BUY" | "SELL">("ALL");
+  const [dateWindow, setDateWindow] = useState<"ALL" | "TODAY" | "7D">("ALL");
 
   // Tab counts
   const counts = useMemo(() => {
@@ -66,8 +71,42 @@ export function MobileOrdersView({
       list = list.filter((o) => o.status.toUpperCase() === "REJECTED");
     }
 
+    if (sideFilter !== "ALL") {
+      list = list.filter((o) => o.side.toUpperCase() === sideFilter);
+    }
+
+    if (dateWindow !== "ALL") {
+      const now = Date.now();
+      const cutoff = dateWindow === "TODAY" ? 24 * 60 * 60 * 1000 : 7 * 24 * 60 * 60 * 1000;
+      list = list.filter((o) => now - new Date(o.created_at).getTime() <= cutoff);
+    }
+
     return list;
-  }, [orders, searchQuery, activeTab]);
+  }, [orders, searchQuery, activeTab, sideFilter, dateWindow]);
+
+  const handleExportCsv = () => {
+    const headers = ["Order ID", "Symbol", "Side", "Type", "Qty", "Price", "Status", "Created At"];
+    const rows = filteredOrders.map((o) => [
+      o.id,
+      o.symbol,
+      o.side,
+      o.order_type,
+      String(o.quantity),
+      String(o.average_execution_price || o.price || ""),
+      o.status,
+      o.created_at,
+    ]);
+    const csv = [headers, ...rows].map((r) => r.join(",")).join("\n");
+    const blob = new Blob([csv], { type: "text/csv;charset=utf-8;" });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement("a");
+    a.href = url;
+    a.download = "bullrun_orders.csv";
+    document.body.appendChild(a);
+    a.click();
+    document.body.removeChild(a);
+    URL.revokeObjectURL(url);
+  };
 
   return (
     <div className="flex flex-col w-full pb-12">
@@ -95,9 +134,36 @@ export function MobileOrdersView({
           onChange={setSearchQuery}
           placeholder="Search by symbol (e.g., RELIANCE, TCS)..."
           showCalendar={true}
-          onFilterClick={() => {}}
-          onCalendarClick={() => {}}
+          onFilterClick={() =>
+            setSideFilter((prev) => (prev === "ALL" ? "BUY" : prev === "BUY" ? "SELL" : "ALL"))
+          }
+          onCalendarClick={() =>
+            setDateWindow((prev) => (prev === "ALL" ? "TODAY" : prev === "TODAY" ? "7D" : "ALL"))
+          }
         />
+        {(sideFilter !== "ALL" || dateWindow !== "ALL") && (
+          <div className="flex items-center gap-2 text-[11px] text-on-surface-variant">
+            <span>Filters:</span>
+            {sideFilter !== "ALL" && (
+              <button
+                type="button"
+                onClick={() => setSideFilter("ALL")}
+                className="px-2 py-0.5 rounded-full bg-primary/10 text-primary font-medium"
+              >
+                {sideFilter} ×
+              </button>
+            )}
+            {dateWindow !== "ALL" && (
+              <button
+                type="button"
+                onClick={() => setDateWindow("ALL")}
+                className="px-2 py-0.5 rounded-full bg-primary/10 text-primary font-medium"
+              >
+                {dateWindow === "TODAY" ? "Last 24h" : "Last 7 Days"} ×
+              </button>
+            )}
+          </div>
+        )}
 
         {/* 3. Tabs for Order Categories */}
         <MobileTabBar
@@ -144,8 +210,10 @@ export function MobileOrdersView({
               price={ord.price}
               avgExecutionPrice={ord.average_execution_price}
               status={ord.status}
+              rejectionReason={ord.rejection_reason}
               createdAt={ord.created_at}
               onCancel={onCancelOrder}
+              onModify={onModifyOrder}
               isCancelling={cancellingId === ord.id}
             />
           ))
@@ -155,10 +223,14 @@ export function MobileOrdersView({
       {/* 5. Footer info & Export */}
       <div className="px-space-md pt-space-md text-center">
         <span className="text-body-sm text-outline">
-          Showing orders from the last 30 days. Need older records?{" "}
-          <span className="text-primary font-medium hover:underline cursor-pointer">
+          Showing {filteredOrders.length} orders. Need records offline?{" "}
+          <button
+            type="button"
+            onClick={handleExportCsv}
+            className="text-primary font-medium hover:underline"
+          >
             Export CSV
-          </span>
+          </button>
         </span>
       </div>
     </div>

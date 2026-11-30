@@ -350,10 +350,39 @@ public class DashboardView extends BorderPane {
         Region sp = new Region();
         HBox.setHgrow(sp, Priority.ALWAYS);
 
+        Button exportCsvBtn = new Button("⬇ Export Audit CSV (SHA-256)");
+        exportCsvBtn.setStyle("-fx-background-color: " + BG_CARD + "; -fx-text-fill: " + ACCENT_GREEN + "; -fx-border-color: " + ACCENT_GREEN + "; -fx-font-weight: bold; -fx-cursor: hand; -fx-background-radius: 4; -fx-border-radius: 4; -fx-padding: 6 12;");
+        exportCsvBtn.setOnAction(e -> {
+            apiClient.exportAuditEventsCsvAsync(50).thenAccept(exportResult -> Platform.runLater(() -> {
+                javafx.stage.FileChooser chooser = new javafx.stage.FileChooser();
+                chooser.setTitle("Save Security Audit Report (CSV)");
+                chooser.setInitialFileName("bullrun-security-audit.csv");
+                chooser.getExtensionFilters().add(
+                    new javafx.stage.FileChooser.ExtensionFilter("CSV Files (*.csv)", "*.csv")
+                );
+                java.io.File target = chooser.showSaveDialog(getScene() != null ? getScene().getWindow() : null);
+                if (target != null) {
+                    try {
+                        java.nio.file.Files.writeString(target.toPath(), exportResult.csvContent());
+                        Alert info = new Alert(Alert.AlertType.INFORMATION);
+                        info.setTitle("Audit Report Exported");
+                        info.setHeaderText("Exported " + exportResult.rowCount() + " security events");
+                        info.setContentText("Saved: " + target.getAbsolutePath() + "\nSHA-256: " + exportResult.sha256Checksum());
+                        info.showAndWait();
+                    } catch (java.io.IOException ioEx) {
+                        showError("Failed to write CSV file: " + ioEx.getMessage());
+                    }
+                }
+            })).exceptionally(ex -> {
+                Platform.runLater(() -> showError("Failed to export audit CSV: " + ex.getMessage()));
+                return null;
+            });
+        });
+
         Button triggerBtn = new Button("⚡ Insert Audit Event via JDBC");
         triggerBtn.setStyle("-fx-background-color: " + ACCENT_CYAN + "; -fx-text-fill: #000; -fx-font-weight: bold; -fx-cursor: hand; -fx-background-radius: 4; -fx-padding: 6 12;");
         triggerBtn.setOnAction(e -> {
-            apiClient.triggerTestAuditEventAsync("Triggered from JavaFX Terminal button")
+            apiClient.triggerTestAuditEventAsync("Triggered from JavaFX desktop terminal button")
                 .thenRun(() -> Platform.runLater(this::triggerRefresh))
                 .exceptionally(ex -> {
                     Platform.runLater(() -> showError("Failed to trigger JDBC insert: " + ex.getMessage()));
@@ -361,7 +390,7 @@ public class DashboardView extends BorderPane {
                 });
         });
 
-        header.getChildren().addAll(title, sp, triggerBtn);
+        header.getChildren().addAll(title, sp, exportCsvBtn, triggerBtn);
 
         VBox tableContainer = new VBox(eventsTable);
         VBox.setVgrow(eventsTable, Priority.ALWAYS);

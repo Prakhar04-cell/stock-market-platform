@@ -1,5 +1,6 @@
 package com.bullrun.security.model;
 
+import com.fasterxml.jackson.annotation.JsonIgnore;
 import jakarta.persistence.*;
 import java.time.Instant;
 import java.util.HashSet;
@@ -16,6 +17,7 @@ public class User {
     @Column(name = "email", length = 255, nullable = false, unique = true)
     private String email;
 
+    @JsonIgnore
     @Column(name = "hashed_password", length = 255, nullable = false)
     private String hashedPassword;
 
@@ -100,7 +102,7 @@ public class User {
     }
 
     public boolean hasRole(String roleName) {
-        if (roles == null) return false;
+        if (roles == null || roleName == null) return false;
         return roles.stream().anyMatch(r -> r.getName() != null && r.getName().equalsIgnoreCase(roleName));
     }
 }

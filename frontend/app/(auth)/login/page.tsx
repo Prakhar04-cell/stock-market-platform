@@ -4,13 +4,16 @@ import React, { useState, useEffect } from "react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { apiRequest, setAuthTokens } from "@/lib/api-client";
+import { Modal } from "@/components/ui/modal";
 
 export default function LoginPage() {
   const router = useRouter();
 
   const [authMode, setAuthMode] = useState<"login" | "signup">("login");
+  const [loginMethod, setLoginMethod] = useState<"password" | "mpin">("password");
   const [identifier, setIdentifier] = useState("");
   const [password, setPassword] = useState("");
+  const [mpinCode, setMpinCode] = useState("");
   const [firstName, setFirstName] = useState("");
   const [lastName, setLastName] = useState("");
   const [rememberMe, setRememberMe] = useState(true);
@@ -18,6 +21,7 @@ export default function LoginPage() {
   const [isLoading, setIsLoading] = useState(false);
   const [isGoogleLoading, setIsGoogleLoading] = useState(false);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
+  const [legalModal, setLegalModal] = useState<"terms" | "privacy" | null>(null);
 
   useEffect(() => {
     if (typeof window !== "undefined") {
@@ -43,16 +47,29 @@ export default function LoginPage() {
     setErrorMessage(null);
 
     try {
-      const endpoint = authMode === "login" ? "/api/v1/auth/login" : "/api/v1/auth/register";
-      const payload =
-        authMode === "login"
-          ? { email: identifier.trim().toLowerCase(), password }
-          : {
-              email: identifier.trim().toLowerCase(),
-              password,
-              first_name: firstName.trim() || undefined,
-              last_name: lastName.trim() || undefined,
-            };
+      const cleanEmail = identifier.trim().toLowerCase();
+      let endpoint = "/api/v1/auth/login";
+      let payload: Record<string, any>;
+
+      if (authMode === "signup") {
+        endpoint = "/api/v1/auth/register";
+        payload = {
+          email: cleanEmail,
+          password,
+          first_name: firstName.trim() || undefined,
+          last_name: lastName.trim() || undefined,
+        };
+      } else if (loginMethod === "mpin") {
+        if (!/^\d{6}$/.test(mpinCode)) {
+          setErrorMessage("Please enter your 6-digit numeric MPIN.");
+          setIsLoading(false);
+          return;
+        }
+        endpoint = "/api/v1/auth/mpin/login";
+        payload = { email: cleanEmail, mpin: mpinCode };
+      } else {
+        payload = { email: cleanEmail, password };
+      }
 
       const data = await apiRequest(endpoint, {
         method: "POST",
@@ -64,7 +81,7 @@ export default function LoginPage() {
           setAuthTokens(data.access_token, data.refresh_token);
         }
         if (rememberMe) {
-          localStorage.setItem("bullrun_remember_email", identifier.trim().toLowerCase());
+          localStorage.setItem("bullrun_remember_email", cleanEmail);
         } else {
           localStorage.removeItem("bullrun_remember_email");
         }
@@ -77,7 +94,7 @@ export default function LoginPage() {
       }
     } catch (err: any) {
       setErrorMessage(
-        err.message || (authMode === "login" ? "Invalid email or password." : "Failed to register account.")
+        err.message || (authMode === "login" ? "Invalid credentials." : "Failed to register account.")
       );
     } finally {
       setIsLoading(false);
@@ -95,11 +112,10 @@ export default function LoginPage() {
         const res = await apiRequest(
           `/api/v1/auth/google/url?redirect_uri=${encodeURIComponent(redirectUri)}&state=${encodeURIComponent(state)}`
         );
-        if (res?.url) {
-          window.location.href = res.url;
-        } else {
-          throw new Error("Unable to obtain Google sign-in authorization URL.");
+        if (res?.configured === false || !res?.url) {
+          throw new Error("Google OAuth is not configured in this environment. Please sign in with email.");
         }
+        window.location.href = res.url;
       }
     } catch (err: any) {
       setIsGoogleLoading(false);
@@ -123,7 +139,14 @@ export default function LoginPage() {
           body: { email: demoEmail, password: demoPassword },
         });
       } catch (loginErr: any) {
-        // If demo account does not exist in database, provision it
+        const isAuthFail =
+          loginErr?.code === "HTTP_401" ||
+          loginErr?.code === "AUTHENTICATION_FAILED" ||
+          loginErr?.code === "RESOURCE_NOT_FOUND";
+        if (!isAuthFail) {
+          throw loginErr;
+        }
+        // Provision demo account if it does not exist yet
         data = await apiRequest("/api/v1/auth/register", {
           method: "POST",
           body: {
@@ -400,34 +423,59 @@ export default function LoginPage() {
                 <div className="space-y-1.5">
                   <div className="flex items-center justify-between">
                     <label className="block text-label-md text-on-surface font-medium">
-                      Password
+                      {authMode === "login" && loginMethod === "mpin" ? "6-Digit MPIN" : "Password"}
                     </label>
-                    <Link
-                      href="/set-up-mpin"
-                      className="text-body-sm text-primary hover:underline font-medium"
-                    >
-                      Use MPIN
-                    </Link>
+                    {authMode === "login" && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setLoginMethod((prev) => (prev === "password" ? "mpin" : "password"));
+                          setErrorMessage(null);
+                        }}
+                        className="text-body-sm text-primary hover:underline font-medium"
+                      >
+                        {loginMethod === "mpin" ? "Use Password" : "Use MPIN"}
+                      </button>
+                    )}
                   </div>
-                  <div className="relative flex items-center">
-                    <input
-                      className="w-full pl-4 pr-12 py-3 bg-surface-container-low rounded-xl text-body-md text-on-surface placeholder:text-outline focus:outline-none focus:ring-2 focus:ring-primary transition-all border border-outline-variant/30"
-                      placeholder="Minimum 8 characters"
-                      required
-                      type={showPassword ? "text" : "password"}
-                      value={password}
-                      onChange={(e) => setPassword(e.target.value)}
-                    />
-                    <button
-                      type="button"
-                      className="absolute right-3 p-1 text-outline hover:text-on-surface transition-colors"
-                      onClick={() => setShowPassword(!showPassword)}
-                    >
-                      <span className="material-symbols-outlined text-[20px]">
-                        {showPassword ? "visibility_off" : "visibility"}
-                      </span>
-                    </button>
-                  </div>
+                  {authMode === "login" && loginMethod === "mpin" ? (
+                    <div className="space-y-1.5">
+                      <input
+                        className="w-full px-4 py-3 bg-surface-container-low rounded-xl text-body-md text-on-surface placeholder:text-outline focus:outline-none focus:ring-2 focus:ring-primary transition-all border border-outline-variant/30 tracking-[0.4em] font-mono"
+                        placeholder="••••••"
+                        inputMode="numeric"
+                        maxLength={6}
+                        required
+                        type="password"
+                        value={mpinCode}
+                        onChange={(e) => setMpinCode(e.target.value.replace(/\D/g, "").slice(0, 6))}
+                      />
+                      <p className="text-[11px] text-outline">
+                        Already signed in elsewhere? You can set or update your MPIN from Profile Security.
+                      </p>
+                    </div>
+                  ) : (
+                    <div className="relative flex items-center">
+                      <input
+                        className="w-full pl-4 pr-12 py-3 bg-surface-container-low rounded-xl text-body-md text-on-surface placeholder:text-outline focus:outline-none focus:ring-2 focus:ring-primary transition-all border border-outline-variant/30"
+                        placeholder="Minimum 8 characters"
+                        required
+                        type={showPassword ? "text" : "password"}
+                        value={password}
+                        onChange={(e) => setPassword(e.target.value)}
+                      />
+                      <button
+                        type="button"
+                        aria-label={showPassword ? "Hide password" : "Show password"}
+                        className="absolute right-3 p-1 text-outline hover:text-on-surface transition-colors"
+                        onClick={() => setShowPassword(!showPassword)}
+                      >
+                        <span className="material-symbols-outlined text-[20px]">
+                          {showPassword ? "visibility_off" : "visibility"}
+                        </span>
+                      </button>
+                    </div>
+                  )}
                 </div>
 
                 <div className="flex items-center justify-between pt-1">
@@ -487,12 +535,62 @@ export default function LoginPage() {
 
           <div className="max-w-md w-full mx-auto pt-6 text-center text-body-sm text-outline">
             <span>By proceeding, you agree to BullRun&apos;s </span>
-            <a href="#" className="text-primary hover:underline">Terms of Service</a>
+            <button
+              type="button"
+              onClick={() => setLegalModal("terms")}
+              className="text-primary hover:underline font-medium"
+            >
+              Terms of Service
+            </button>
             <span> and </span>
-            <a href="#" className="text-primary hover:underline">Privacy Policy</a>.
+            <button
+              type="button"
+              onClick={() => setLegalModal("privacy")}
+              className="text-primary hover:underline font-medium"
+            >
+              Privacy Policy
+            </button>.
           </div>
         </div>
       </div>
+
+      <Modal
+        isOpen={legalModal !== null}
+        onClose={() => setLegalModal(null)}
+        title={legalModal === "terms" ? "Terms of Service" : "Privacy Policy"}
+        description="BullRun Paper Trading Platform"
+      >
+        <div className="space-y-3 text-xs text-slate-600 leading-relaxed">
+          {legalModal === "terms" ? (
+            <>
+              <p>
+                BullRun provides a simulated paper-trading sandbox using virtual INR balances. Orders, holdings, and contract charges are simulated for educational and testing purposes and carry no monetary value.
+              </p>
+              <p>
+                You are responsible for maintaining the confidentiality of your account password and 6-digit MPIN.
+              </p>
+            </>
+          ) : (
+            <>
+              <p>
+                Your account email, profile preferences, and paper-trading activity are stored strictly to deliver your BullRun portfolio experience.
+              </p>
+              <p>
+                Passwords and MPIN secrets are salted and hashed before storage. We never expose broker API credentials to browser clients.
+              </p>
+            </>
+          )}
+          <div className="pt-2 flex justify-end">
+            <button
+              type="button"
+              onClick={() => setLegalModal(null)}
+              className="px-4 py-2 rounded-lg bg-slate-900 text-white text-xs font-semibold hover:bg-slate-800 transition-colors"
+            >
+              Close
+            </button>
+          </div>
+        </div>
+      </Modal>
     </div>
   );
 }

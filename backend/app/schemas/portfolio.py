@@ -9,6 +9,7 @@ class HoldingResponse(BaseModel):
     stock_id: str
     symbol: str
     name: str
+    sector: Optional[str] = None
     quantity: Decimal
     average_buy_price: Decimal
     invested_value: Decimal

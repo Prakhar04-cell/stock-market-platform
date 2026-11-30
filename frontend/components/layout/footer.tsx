@@ -1,10 +1,79 @@
 "use client";
 
-import React from "react";
+import React, { useState } from "react";
 import Link from "next/link";
-import { TrendingUp, ShieldCheck, HelpCircle, FileText, Activity, CheckCircle2 } from "lucide-react";
+import { ShieldCheck, CheckCircle2 } from "lucide-react";
+import { Modal } from "@/components/ui/modal";
+
+const FOOTER_DOCUMENTS: Record<string, { title: string; subtitle: string; body: string[] }> = {
+  about: {
+    title: "About BullRun",
+    subtitle: "Institutional-grade Paper Trading & Market Discovery",
+    body: [
+      "BullRun is a paper-trading and equity analytics platform built for learning, strategy prototyping, and live Indian market monitoring across NSE and BSE.",
+      "Every trader starts with ₹10,00,000 in virtual capital tracked in an atomic double-entry ledger so orders, margin locks, and PnL behave just like a live exchange without financial risk.",
+    ],
+  },
+  pricing: {
+    title: "Simulated Pricing & Brokerage",
+    subtitle: "Paper Trading Regulatory Fee Schedule",
+    body: [
+      "Brokerage: 0.03% per executed order capped at ₹20.",
+      "STT (Securities Transaction Tax): 0.10% on delivery turnover (BUY & SELL).",
+      "Exchange Turnover Charge: 0.00345% • SEBI Turnover Fee: ₹10 per Crore (0.0001%).",
+      "Stamp Duty: 0.015% on BUY orders • GST: 18% on Brokerage + Exchange Turnover + SEBI charges.",
+    ],
+  },
+  support: {
+    title: "Help & Trader Support",
+    subtitle: "Platform Assistance & System Guidance",
+    body: [
+      "Virtual wallet top-ups, order modifications, and MPIN security settings are available directly from your Profile and Dashboard.",
+      "Live market quotes rely on configured Upstox / BharatStock data feeds. During non-market hours or disconnected states, last closing snapshots and standby notices are shown honestly.",
+      "Support Desk: support@bullrun.local (Simulated Platform Support)",
+    ],
+  },
+  trust: {
+    title: "Trust, Security & Paper Isolation",
+    subtitle: "Safety & Credential Boundaries",
+    body: [
+      "Paper trading execution is strictly isolated from any real-money broker APIs. All JWT sessions support seamless token refresh, password resets, and 4-digit MPIN verification.",
+    ],
+  },
+  terms: {
+    title: "Terms of Service",
+    subtitle: "Platform Usage Terms",
+    body: [
+      "BullRun executes simulated paper trades only. Virtual balances, paper holdings, and simulated order receipts carry no monetary value and do not constitute investment advice or real securities brokerage.",
+    ],
+  },
+  privacy: {
+    title: "Privacy Policy",
+    subtitle: "Account & Session Data Handling",
+    body: [
+      "Your account profile, preferences, watchlist symbols, and simulated trading ledger are stored strictly for operating your BullRun workspace. Passwords and MPINs are one-way hashed.",
+    ],
+  },
+  risk: {
+    title: "Risk Disclosure & Regulatory Disclaimers",
+    subtitle: "NSE / BSE Equity & Derivatives Notice",
+    body: [
+      "Trading equities, ETFs, and F&O derivatives in real capital markets involves substantial risk of loss. Simulated performance in paper mode does not guarantee real-market results.",
+    ],
+  },
+  security: {
+    title: "Cybersecurity & Grievance Redressal",
+    subtitle: "Security Posture & Admin Audit Trail",
+    body: [
+      "Sensitive actions including authentication changes, Upstox feed toggles, and user role administration are recorded in immutable audit logs accessible to platform administrators.",
+    ],
+  },
+};
 
 export function Footer() {
+  const [activeDocKey, setActiveDocKey] = useState<string | null>(null);
+  const activeDoc = activeDocKey ? FOOTER_DOCUMENTS[activeDocKey] : null;
+
   return (
     <footer className="w-full bg-[#FFFFFF] border-t border-[#E5E7EB] text-[#111827] mt-auto">
       {/* Main Footer Links */}
@@ -36,34 +105,34 @@ export function Footer() {
             </h4>
             <ul className="space-y-2.5 text-xs text-[#6B7280] font-normal">
               <li>
-                <Link href="/dashboard" className="hover:text-[#111827] transition-colors">
+                <button type="button" onClick={() => setActiveDocKey("about")} className="hover:text-[#111827] transition-colors text-left">
                   About Us
-                </Link>
+                </button>
               </li>
               <li>
-                <Link href="/dashboard" className="hover:text-[#111827] transition-colors">
+                <button type="button" onClick={() => setActiveDocKey("pricing")} className="hover:text-[#111827] transition-colors text-left">
                   Pricing &amp; Brokerage
+                </button>
+              </li>
+              <li>
+                <Link href="/explore#news" className="hover:text-[#111827] transition-colors">
+                  Market Headlines
                 </Link>
               </li>
               <li>
-                <Link href="/dashboard" className="hover:text-[#111827] transition-colors">
-                  Market Blog
-                </Link>
-              </li>
-              <li>
-                <Link href="/dashboard" className="hover:text-[#111827] transition-colors">
+                <button type="button" onClick={() => setActiveDocKey("support")} className="hover:text-[#111827] transition-colors text-left">
                   Help &amp; Support
-                </Link>
+                </button>
               </li>
               <li>
-                <Link href="/dashboard" className="hover:text-[#111827] transition-colors">
+                <button type="button" onClick={() => setActiveDocKey("trust")} className="hover:text-[#111827] transition-colors text-left">
                   Trust &amp; Safety
-                </Link>
+                </button>
               </li>
               <li>
-                <Link href="/dashboard" className="hover:text-[#111827] transition-colors">
+                <button type="button" onClick={() => setActiveDocKey("support")} className="hover:text-[#111827] transition-colors text-left">
                   Contact Support
-                </Link>
+                </button>
               </li>
             </ul>
           </div>
@@ -154,34 +223,34 @@ export function Footer() {
             </h4>
             <ul className="space-y-2.5 text-xs text-[#6B7280] font-normal">
               <li>
-                <Link href="/dashboard" className="hover:text-[#111827] transition-colors">
+                <button type="button" onClick={() => setActiveDocKey("terms")} className="hover:text-[#111827] transition-colors text-left">
                   Terms of Service
-                </Link>
+                </button>
               </li>
               <li>
-                <Link href="/dashboard" className="hover:text-[#111827] transition-colors">
+                <button type="button" onClick={() => setActiveDocKey("privacy")} className="hover:text-[#111827] transition-colors text-left">
                   Privacy Policy
-                </Link>
+                </button>
               </li>
               <li>
-                <Link href="/dashboard" className="hover:text-[#111827] transition-colors">
+                <button type="button" onClick={() => setActiveDocKey("risk")} className="hover:text-[#111827] transition-colors text-left">
                   Risk Disclosure Document
-                </Link>
+                </button>
               </li>
               <li>
-                <Link href="/dashboard" className="hover:text-[#111827] transition-colors">
+                <button type="button" onClick={() => setActiveDocKey("risk")} className="hover:text-[#111827] transition-colors text-left">
                   Regulatory Disclaimers
-                </Link>
+                </button>
               </li>
               <li>
-                <Link href="/dashboard" className="hover:text-[#111827] transition-colors">
+                <button type="button" onClick={() => setActiveDocKey("security")} className="hover:text-[#111827] transition-colors text-left">
                   Cybersecurity Policy
-                </Link>
+                </button>
               </li>
               <li>
-                <Link href="/dashboard" className="hover:text-[#111827] transition-colors">
+                <button type="button" onClick={() => setActiveDocKey("security")} className="hover:text-[#111827] transition-colors text-left">
                   Investor Grievance Redressal
-                </Link>
+                </button>
               </li>
             </ul>
           </div>
@@ -211,6 +280,28 @@ export function Footer() {
           </div>
         </div>
       </div>
+
+      <Modal
+        isOpen={Boolean(activeDoc)}
+        onClose={() => setActiveDocKey(null)}
+        title={activeDoc?.title}
+        description={activeDoc?.subtitle}
+      >
+        <div className="space-y-3 text-xs text-slate-600 leading-relaxed">
+          {activeDoc?.body.map((para, idx) => (
+            <p key={idx}>{para}</p>
+          ))}
+          <div className="pt-3 flex justify-end">
+            <button
+              type="button"
+              onClick={() => setActiveDocKey(null)}
+              className="px-4 py-2 rounded-lg bg-slate-900 text-white text-xs font-semibold hover:bg-slate-800 transition-colors"
+            >
+              Close
+            </button>
+          </div>
+        </div>
+      </Modal>
     </footer>
   );
 }

@@ -8,11 +8,11 @@ from sqlalchemy.orm import selectinload
 from app.api.deps import require_admin
 from app.core.config import settings
 from app.core.database import get_db
-from app.core.exceptions import ResourceNotFoundError
+from app.core.exceptions import ResourceNotFoundError, TradeXException
 from app.core.redis import check_redis_health
 from app.models.system import AuditLog, SecurityIncident, SystemSetting
 from app.models.trading import Order, OrderExecution
-from app.models.user import Role, User, UserRole
+from app.models.user import Profile, Role, User, UserRole
 from app.schemas.admin import (
     AdminDashboardMetrics,
     AdminUserUpdate,
@@ -71,7 +71,13 @@ async def list_users(
 
     if search:
         term = f"%{search.strip()}%"
-        stmt = stmt.where(User.email.ilike(term))
+        stmt = stmt.outerjoin(User.profile).where(
+            or_(
+                User.email.ilike(term),
+                Profile.first_name.ilike(term),
+                Profile.last_name.ilike(term),
+            )
+        )
 
     if is_active is not None:
         stmt = stmt.where(User.is_active == is_active)
@@ -143,17 +149,38 @@ async def update_user(
     }
 
     if update_in.is_active is not None:
+        if user.id == admin_user.id and not update_in.is_active:
+            raise TradeXException(
+                code="SELF_DEACTIVATION_FORBIDDEN",
+                message="You cannot deactivate your own administrator account.",
+                status_code=400,
+            )
         user.is_active = update_in.is_active
 
     if update_in.role_names is not None:
-        # Re-assign roles
-        user.roles.clear()
+        resolved_roles = []
         for role_name in update_in.role_names:
-            r_stmt = select(Role).where(Role.name == role_name.upper())
+            r_stmt = select(Role).where(Role.name == role_name.strip().upper())
             r_res = await db.execute(r_stmt)
             role = r_res.scalar_one_or_none()
-            if role:
-                user.roles.append(role)
+            if not role:
+                raise ResourceNotFoundError(resource="Role", identifier=role_name)
+            resolved_roles.append(role)
+        if not resolved_roles:
+            raise TradeXException(
+                code="EMPTY_ROLES_FORBIDDEN",
+                message="A user must retain at least one valid role.",
+                status_code=400,
+            )
+        if user.id == admin_user.id and not any(r.name == "ADMIN" for r in resolved_roles):
+            raise TradeXException(
+                code="SELF_DEMOTION_FORBIDDEN",
+                message="You cannot remove your own ADMIN role.",
+                status_code=400,
+            )
+        user.roles.clear()
+        for role in resolved_roles:
+            user.roles.append(role)
 
     new_values = {
         "is_active": user.is_active,

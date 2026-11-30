@@ -44,6 +44,7 @@ export function MobileHoldingsView({
   onSell,
 }: MobileHoldingsViewProps) {
   const [searchQuery, setSearchQuery] = useState("");
+  const [showSectorBreakdown, setShowSectorBreakdown] = useState(false);
 
   const filteredHoldings = useMemo(() => {
     if (!searchQuery.trim()) return holdings;
@@ -56,25 +57,23 @@ export function MobileHoldingsView({
   // Compute sector allocation dynamically from holdings
   const sectorBreakdown = useMemo(() => {
     if (!holdings.length) {
-      return [
-        { name: "Tech", percent: 42, color: "bg-primary" },
-        { name: "Banking", percent: 28, color: "bg-secondary" },
-        { name: "Energy", percent: 18, color: "bg-tertiary" },
-        { name: "Others", percent: 12, color: "bg-outline-variant" },
-      ];
+      return [];
     }
     const sectorMap: Record<string, number> = {};
     let total = 0;
     holdings.forEach((h) => {
       const sec = h.sector || "Others";
-      sectorMap[sec] = (sectorMap[sec] || 0) + h.current_value;
-      total += h.current_value;
+      const val = Number(h.current_value || 0);
+      sectorMap[sec] = (sectorMap[sec] || 0) + val;
+      total += val;
     });
 
+    if (total <= 0) return [];
     const colors = ["bg-primary", "bg-secondary", "bg-tertiary", "bg-outline-variant"];
     const entries = Object.entries(sectorMap).sort((a, b) => b[1] - a[1]);
     return entries.map(([name, val], idx) => ({
       name,
+      value: val,
       percent: Math.round((val / total) * 100),
       color: colors[idx % colors.length],
     }));
@@ -115,32 +114,59 @@ export function MobileHoldingsView({
             <span className="text-label-md text-on-surface-variant uppercase font-semibold">
               Sector Allocation
             </span>
-            <span className="text-body-sm text-primary font-medium cursor-pointer hover:underline">
-              View Breakdown
-            </span>
+            {sectorBreakdown.length > 0 && (
+              <button
+                type="button"
+                onClick={() => setShowSectorBreakdown((prev) => !prev)}
+                className="text-body-sm text-primary font-medium hover:underline"
+              >
+                {showSectorBreakdown ? "Hide Breakdown" : "View Breakdown"}
+              </button>
+            )}
           </div>
 
-          <div className="w-full h-3 bg-surface-variant rounded-full overflow-hidden flex">
-            {sectorBreakdown.map((s) => (
-              <div
-                key={s.name}
-                className={`${s.color} h-full transition-all`}
-                style={{ width: `${s.percent}%` }}
-                title={`${s.name} ${s.percent}%`}
-              />
-            ))}
-          </div>
-
-          <div className="flex flex-wrap gap-x-4 gap-y-1 pt-1 text-body-sm text-on-surface-variant">
-            {sectorBreakdown.map((s) => (
-              <div key={s.name} className="flex items-center gap-1.5">
-                <span className={`w-2 h-2 rounded-full ${s.color}`} />
-                <span>
-                  {s.name} {s.percent}%
-                </span>
+          {sectorBreakdown.length === 0 ? (
+            <p className="text-body-sm text-outline">
+              Buy holdings across sectors to see your portfolio allocation breakdown.
+            </p>
+          ) : (
+            <>
+              <div className="w-full h-3 bg-surface-variant rounded-full overflow-hidden flex">
+                {sectorBreakdown.map((s) => (
+                  <div
+                    key={s.name}
+                    className={`${s.color} h-full transition-all`}
+                    style={{ width: `${s.percent}%` }}
+                    title={`${s.name} ${s.percent}%`}
+                  />
+                ))}
               </div>
-            ))}
-          </div>
+
+              <div className="flex flex-wrap gap-x-4 gap-y-1 pt-1 text-body-sm text-on-surface-variant">
+                {sectorBreakdown.map((s) => (
+                  <div key={s.name} className="flex items-center gap-1.5">
+                    <span className={`w-2 h-2 rounded-full ${s.color}`} />
+                    <span>
+                      {s.name} {s.percent}%
+                    </span>
+                  </div>
+                ))}
+              </div>
+
+              {showSectorBreakdown && (
+                <div className="pt-2 mt-1 border-t border-outline-variant/20 space-y-1.5">
+                  {sectorBreakdown.map((s) => (
+                    <div key={s.name} className="flex items-center justify-between text-xs">
+                      <span className="font-medium text-on-surface">{s.name}</span>
+                      <span className="font-tabular-data text-on-surface-variant">
+                        {formatINR(s.value)} ({s.percent}%)
+                      </span>
+                    </div>
+                  ))}
+                </div>
+              )}
+            </>
+          )}
         </div>
       </section>
 

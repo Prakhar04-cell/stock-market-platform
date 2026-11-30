@@ -91,19 +91,28 @@ class MarketWsManager {
           if (payload && (payload.instrument_key || payload.symbol)) {
             const rawLtp = payload.ltp;
             const numLtp = typeof rawLtp === "string" ? parseFloat(rawLtp) : Number(rawLtp || 0);
+            if (!Number.isFinite(numLtp) || numLtp <= 0) {
+              return;
+            }
+
+            const toOptNum = (v: unknown): number | undefined => {
+              if (v === undefined || v === null || v === "") return undefined;
+              const n = Number(v);
+              return Number.isFinite(n) ? n : undefined;
+            };
 
             const update: WsPriceUpdate = {
               type: "price_update",
               instrument_key: payload.instrument_key || "",
               symbol: normalizeStockSymbol(payload.symbol || ""),
               ltp: numLtp,
-              open: payload.open !== undefined ? Number(payload.open) : undefined,
-              high: payload.high !== undefined ? Number(payload.high) : undefined,
-              low: payload.low !== undefined ? Number(payload.low) : undefined,
-              close: payload.close !== undefined ? Number(payload.close) : undefined,
-              change: payload.change !== undefined ? Number(payload.change) : undefined,
-              change_percent: payload.change_percent !== undefined ? Number(payload.change_percent) : undefined,
-              volume: payload.volume !== undefined ? Number(payload.volume) : undefined,
+              open: toOptNum(payload.open),
+              high: toOptNum(payload.high),
+              low: toOptNum(payload.low),
+              close: toOptNum(payload.close),
+              change: toOptNum(payload.change),
+              change_percent: toOptNum(payload.change_percent),
+              volume: toOptNum(payload.volume),
               timestamp: payload.timestamp || new Date().toISOString(),
               source: payload.source || "upstox",
             };
@@ -220,6 +229,7 @@ export function useMarketWebSocket(keyOrSymbol?: string, onUpdate?: (update: WsP
   }, []);
 
   useEffect(() => {
+    setLastUpdate(null);
     if (!normalizedKey) return;
 
     const handlePrice = (update: WsPriceUpdate) => {

@@ -1,22 +1,45 @@
 "use client";
 
-import React from "react";
+import React, { useEffect, useState } from "react";
 import Link from "next/link";
 import { usePathname } from "next/navigation";
 import { Topbar } from "@/components/layout/topbar";
+import { apiRequest } from "@/lib/api-client";
 import {
-  ShieldCheck,
   LayoutDashboard,
   Users,
   Activity,
   ArrowLeft,
-  Settings,
-  Lock,
+  ShieldAlert,
 } from "lucide-react";
 import { cn } from "@/lib/utils";
 
+interface MeResponse {
+  id: string;
+  email: string;
+  roles?: string[];
+}
+
 export default function AdminLayout({ children }: { children: React.ReactNode }) {
   const pathname = usePathname();
+  const [authState, setAuthState] = useState<"checking" | "authorized" | "forbidden">("checking");
+
+  useEffect(() => {
+    let active = true;
+    (async () => {
+      try {
+        const me = await apiRequest<MeResponse>("/api/v1/auth/me");
+        if (!active) return;
+        const isAdmin = Array.isArray(me?.roles) && me.roles.includes("ADMIN");
+        setAuthState(isAdmin ? "authorized" : "forbidden");
+      } catch {
+        if (active) setAuthState("forbidden");
+      }
+    })();
+    return () => {
+      active = false;
+    };
+  }, []);
 
   const adminNav = [
     { name: "Overview", href: "/admin", icon: LayoutDashboard },
@@ -86,7 +109,39 @@ export default function AdminLayout({ children }: { children: React.ReactNode })
       {/* Main Content Area */}
       <div className="flex-1 flex flex-col min-w-0 pb-16 md:pb-8">
         <main className="flex-1 p-4 sm:p-6 lg:p-7 max-w-7xl w-full mx-auto">
-          {children}
+          {authState === "checking" ? (
+            <div className="bg-white border border-[#E5E7EB] rounded-2xl p-8 text-center text-sm text-[#6B7280] shadow-card">
+              Verifying administrator permissions...
+            </div>
+          ) : authState === "forbidden" ? (
+            <div className="bg-white border border-[#FECACA] rounded-2xl p-8 max-w-lg mx-auto mt-8 text-center space-y-4 shadow-card">
+              <div className="w-12 h-12 rounded-2xl bg-[#FEF2F2] text-[#DC2626] flex items-center justify-center mx-auto">
+                <ShieldAlert className="w-6 h-6" />
+              </div>
+              <h1 className="text-lg font-semibold text-[#111827]">
+                Administrator Access Required
+              </h1>
+              <p className="text-xs text-[#6B7280] leading-relaxed">
+                This portal is restricted to users with the <code className="font-mono">ADMIN</code> role. Please sign in with an administrator account or return to the trading dashboard.
+              </p>
+              <div className="flex items-center justify-center gap-3 pt-2">
+                <Link
+                  href="/dashboard"
+                  className="px-4 py-2 rounded-xl border border-[#E5E7EB] text-xs font-medium text-[#374151] hover:bg-[#F8FAFC]"
+                >
+                  Back to Dashboard
+                </Link>
+                <Link
+                  href="/login"
+                  className="px-4 py-2 rounded-xl bg-primary text-white text-xs font-semibold hover:bg-primary/90"
+                >
+                  Switch Account
+                </Link>
+              </div>
+            </div>
+          ) : (
+            children
+          )}
         </main>
       </div>
 
@@ -109,6 +164,13 @@ export default function AdminLayout({ children }: { children: React.ReactNode })
             </Link>
           );
         })}
+        <Link
+          href="/dashboard"
+          className="flex flex-col items-center justify-center w-full py-1 text-[10px] font-medium text-[#4B5563] hover:text-[#111827] transition-colors"
+        >
+          <ArrowLeft className="w-5 h-5 mb-0.5 text-[#9CA3AF]" />
+          <span>App</span>
+        </Link>
       </nav>
     </div>
   );

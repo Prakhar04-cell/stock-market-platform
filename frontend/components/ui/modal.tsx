@@ -47,6 +47,8 @@ export function Modal({ isOpen, onClose, title, description, children, className
             {description && <p className="text-xs text-slate-500 mt-0.5">{description}</p>}
           </div>
           <button
+            type="button"
+            aria-label="Close modal"
             onClick={onClose}
             className="rounded-lg p-1.5 text-slate-400 hover:bg-slate-100 hover:text-slate-700 transition-colors"
           >

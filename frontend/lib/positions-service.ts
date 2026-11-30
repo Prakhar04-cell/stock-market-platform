@@ -20,7 +20,22 @@ const POSITIONS_CACHE_KEY = "bullrun_positions_cache";
 
 // Module-level in-memory cache to guarantee zero-latency across client-side page transitions
 let memoryCachedPositions: PositionItem[] | null = null;
+let memoryCachedToken: string | null = null;
 let activeFetchPromise: Promise<PositionItem[]> | null = null;
+let authListenerBound = false;
+
+function getCurrentAuthToken(): string | null {
+  if (typeof window === "undefined") return null;
+  return localStorage.getItem("bullrun_token") || localStorage.getItem("tradex_token");
+}
+
+function ensureAuthClearListener(): void {
+  if (typeof window === "undefined" || authListenerBound) return;
+  window.addEventListener("bullrun:auth-cleared", () => {
+    clearPositionsCache();
+  });
+  authListenerBound = true;
+}
 
 /**
  * Robustly normalizes holding and position records from backend APIs
@@ -75,8 +90,14 @@ export function normalizePositionItem(raw: any): PositionItem {
  * Checks memory first, then sessionStorage.
  */
 export function getCachedPositions(): PositionItem[] | null {
+  ensureAuthClearListener();
+  const currentToken = getCurrentAuthToken();
   if (memoryCachedPositions !== null) {
-    return memoryCachedPositions;
+    if (memoryCachedToken && currentToken && memoryCachedToken !== currentToken) {
+      clearPositionsCache();
+    } else {
+      return memoryCachedPositions;
+    }
   }
   if (typeof window === "undefined") {
     return null;
@@ -87,13 +108,12 @@ export function getCachedPositions(): PositionItem[] | null {
     const parsed = JSON.parse(raw);
     if (parsed && Array.isArray(parsed.data)) {
       // Validate that cached data belongs to the currently active token
-      const currentToken =
-        localStorage.getItem("bullrun_token") || localStorage.getItem("tradex_token");
       if (parsed.token && currentToken && parsed.token !== currentToken) {
         sessionStorage.removeItem(POSITIONS_CACHE_KEY);
         return null;
       }
       memoryCachedPositions = parsed.data;
+      memoryCachedToken = parsed.token || currentToken;
       return parsed.data;
     }
   } catch {
@@ -106,11 +126,12 @@ export function getCachedPositions(): PositionItem[] | null {
  * Persists positions to both memory and sessionStorage.
  */
 export function saveCachedPositions(positions: PositionItem[]): void {
+  ensureAuthClearListener();
+  const currentToken = getCurrentAuthToken();
   memoryCachedPositions = positions;
+  memoryCachedToken = currentToken;
   if (typeof window !== "undefined") {
     try {
-      const currentToken =
-        localStorage.getItem("bullrun_token") || localStorage.getItem("tradex_token");
       sessionStorage.setItem(
         POSITIONS_CACHE_KEY,
         JSON.stringify({
@@ -130,6 +151,7 @@ export function saveCachedPositions(positions: PositionItem[]): void {
  */
 export function clearPositionsCache(): void {
   memoryCachedPositions = null;
+  memoryCachedToken = null;
   activeFetchPromise = null;
   if (typeof window !== "undefined") {
     try {

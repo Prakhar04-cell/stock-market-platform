@@ -46,42 +46,53 @@ class MarketWebSocketManager:
 
     async def subscribe(self, websocket: WebSocket, symbols: List[str]):
         """Subscribes a client to quote streams for the given symbols."""
-        async with self._lock:
-            if websocket not in self.active_connections:
-                return
-
-            for sym in symbols:
-                clean = sym.strip().upper()
-                ikey = await instrument_service.resolve_instrument_key(clean)
+        clean_symbols: List[str] = []
+        for sym in symbols:
+            raw = sym.strip()
+            if not raw:
+                continue
+            clean = raw if "|" in raw else raw.upper()
+            ikey = await instrument_service.resolve_instrument_key(clean)
+            clean_symbols.append(clean)
+            async with self._lock:
+                if websocket not in self.active_connections:
+                    return
                 self.active_connections[websocket].add(clean)
                 self.active_connections[websocket].add(ikey)
-
                 self.subscriptions.setdefault(clean, set()).add(websocket)
                 self.subscriptions.setdefault(ikey, set()).add(websocket)
 
-                # Send immediate latest cached quote if available
+        # Send immediate latest cached quote if available outside lock
+        for clean in clean_symbols:
+            try:
                 quote = await quote_service.get_quote(clean)
                 if quote:
-                    try:
-                        quote_dict = json.loads(quote.model_dump_json())
-                        await websocket.send_json({
-                            "type": "quote",
-                            "data": quote_dict,
-                            **quote_dict,
-                        })
-                    except Exception:
-                        pass
+                    quote_dict = json.loads(quote.model_dump_json())
+                    await websocket.send_json({
+                        "type": "quote",
+                        "data": quote_dict,
+                        **quote_dict,
+                    })
+            except Exception:
+                pass
 
         # Request upstream feed to track these keys
-        await upstream_feed.add_subscriptions(symbols)
+        await upstream_feed.add_subscriptions(clean_symbols)
 
     async def unsubscribe(self, websocket: WebSocket, symbols: List[str]):
+        resolved: List[tuple[str, str]] = []
+        for sym in symbols:
+            raw = sym.strip()
+            if not raw:
+                continue
+            clean = raw if "|" in raw else raw.upper()
+            ikey = await instrument_service.resolve_instrument_key(clean)
+            resolved.append((clean, ikey))
+
         async with self._lock:
             if websocket not in self.active_connections:
                 return
-            for sym in symbols:
-                clean = sym.strip().upper()
-                ikey = await instrument_service.resolve_instrument_key(clean)
+            for clean, ikey in resolved:
                 self.active_connections[websocket].discard(clean)
                 self.active_connections[websocket].discard(ikey)
 

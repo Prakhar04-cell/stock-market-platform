@@ -22,6 +22,7 @@ class StockResponse(StockBase):
     ltp: Optional[Decimal] = None
     day_change: Optional[Decimal] = None
     day_change_percent: Optional[Decimal] = None
+    volume: Optional[int] = None
     model_config = ConfigDict(from_attributes=True)
 
 

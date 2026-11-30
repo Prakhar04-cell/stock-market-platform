@@ -10,12 +10,14 @@ import org.springframework.http.ResponseEntity;
 import org.springframework.web.bind.annotation.*;
 
 import java.math.BigDecimal;
-import java.util.*;
+import java.util.ArrayList;
+import java.util.List;
+import java.util.Map;
+import java.util.Set;
 
 /**
- * Public demonstration controller for evaluator inspection of OOP, Collections, Generics,
- * and Concurrency features (PARTS A, B, C, G).
- * Enables seamless viva demonstration and automated testing without requiring live JWT tokens.
+ * Public demonstration controller for inspection of OOP Strategy Polymorphism,
+ * Collections/Generics, and Concurrent {@code CompletableFuture} analytics execution.
  */
 @RestController
 @RequestMapping("/api/java/demo/analytics")
@@ -27,9 +29,6 @@ public class AnalyticsDemoController {
         this.analyticsExecutionService = analyticsExecutionService;
     }
 
-    /**
-     * Lists registered strategies demonstrating Runtime Polymorphism (PART A).
-     */
     @GetMapping("/strategies")
     public ResponseEntity<ApiResponse<Set<String>>> listStrategies() {
         return ResponseEntity.ok(ApiResponse.success(
@@ -38,9 +37,6 @@ public class AnalyticsDemoController {
         ));
     }
 
-    /**
-     * Executes a selected strategy polymorphically using a sample portfolio (PART A & B).
-     */
     @GetMapping("/execute/{strategyName}")
     public ResponseEntity<ApiResponse<AnalyticsResult>> executeDemoStrategy(
         @PathVariable String strategyName
@@ -50,9 +46,6 @@ public class AnalyticsDemoController {
         return ResponseEntity.ok(ApiResponse.success("Strategy executed successfully", result));
     }
 
-    /**
-     * Executes all strategies concurrently using CompletableFuture (PART C).
-     */
     @GetMapping("/concurrent")
     public ResponseEntity<ApiResponse<Map<String, AnalyticsResult>>> executeAllConcurrent() {
         PortfolioAnalysisContext context = createDemoContext("demo-trader-01");
@@ -60,9 +53,6 @@ public class AnalyticsDemoController {
         return ResponseEntity.ok(ApiResponse.success("All strategies executed concurrently", results));
     }
 
-    /**
-     * Retrieves concurrency and thread-safe tracker metrics (PART C).
-     */
     @GetMapping("/tracker")
     public ResponseEntity<ApiResponse<Map<String, Object>>> getTrackerMetrics() {
         return ResponseEntity.ok(ApiResponse.success(

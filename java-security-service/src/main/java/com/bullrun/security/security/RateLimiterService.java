@@ -7,15 +7,21 @@ import java.util.Map;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ConcurrentLinkedQueue;
 
+/**
+ * Thread-safe sliding-window rate limiter protecting API categories
+ * with automatic stale-entry cleanup to prevent unbounded heap growth.
+ */
 @Service
 public class RateLimiterService {
+
+    private static final long WINDOW_MILLIS = 60_000L;
+    private static final int MAX_TRACKED_KEYS = 5_000;
 
     private final boolean enabled;
     private final int generalLimit;
     private final int securityLimit;
     private final int analyticsLimit;
 
-    // In-memory sliding window stores for client requests: key -> timestamps
     private final Map<String, ConcurrentLinkedQueue<Long>> requestWindows = new ConcurrentHashMap<>();
 
     public RateLimiterService(
@@ -25,41 +31,46 @@ public class RateLimiterService {
         @Value("${bullrun.security.rate-limit.analytics-requests-per-minute:60}") int analyticsLimit
     ) {
         this.enabled = enabled;
-        this.generalLimit = generalLimit;
-        this.securityLimit = securityLimit;
-        this.analyticsLimit = analyticsLimit;
+        this.generalLimit = Math.max(1, generalLimit);
+        this.securityLimit = Math.max(1, securityLimit);
+        this.analyticsLimit = Math.max(1, analyticsLimit);
     }
 
     /**
      * Checks rate limit for a client key and endpoint category.
-     * @return true if request is allowed, false if rate limit exceeded.
+     *
+     * @param clientKey Client identifier (e.g., IP address)
+     * @param category Endpoint category
+     * @return {@code true} if allowed, {@code false} if rate limit exceeded
      */
     public boolean allowRequest(String clientKey, EndpointCategory category) {
         if (!enabled) {
             return true;
         }
 
-        int maxAllowed = switch (category) {
+        EndpointCategory safeCategory = category != null ? category : EndpointCategory.GENERAL;
+        String safeClient = (clientKey == null || clientKey.isBlank()) ? "unknown" : clientKey.trim();
+
+        int maxAllowed = switch (safeCategory) {
             case SECURITY -> securityLimit;
             case ANALYTICS -> analyticsLimit;
             case GENERAL -> generalLimit;
         };
 
         long now = System.currentTimeMillis();
-        long windowStart = now - 60_000L; // 1-minute window
+        long windowStart = now - WINDOW_MILLIS;
 
-        String compositeKey = category.name() + ":" + clientKey;
-        ConcurrentLinkedQueue<Long> timestamps = requestWindows.computeIfAbsent(compositeKey, k -> new ConcurrentLinkedQueue<>());
-
-        // Evict expired timestamps
-        while (!timestamps.isEmpty()) {
-            Long head = timestamps.peek();
-            if (head != null && head < windowStart) {
-                timestamps.poll();
-            } else {
-                break;
-            }
+        if (requestWindows.size() > MAX_TRACKED_KEYS) {
+            evictExpiredWindows(windowStart);
         }
+
+        String compositeKey = safeCategory.name() + ":" + safeClient;
+        ConcurrentLinkedQueue<Long> timestamps = requestWindows.computeIfAbsent(
+            compositeKey,
+            k -> new ConcurrentLinkedQueue<>()
+        );
+
+        evictQueueBefore(timestamps, windowStart);
 
         if (timestamps.size() >= maxAllowed) {
             return false;
@@ -70,7 +81,10 @@ public class RateLimiterService {
     }
 
     public long getRetryAfterSeconds(String clientKey, EndpointCategory category) {
-        String compositeKey = category.name() + ":" + clientKey;
+        EndpointCategory safeCategory = category != null ? category : EndpointCategory.GENERAL;
+        String safeClient = (clientKey == null || clientKey.isBlank()) ? "unknown" : clientKey.trim();
+        String compositeKey = safeCategory.name() + ":" + safeClient;
+
         ConcurrentLinkedQueue<Long> timestamps = requestWindows.get(compositeKey);
         if (timestamps == null || timestamps.isEmpty()) {
             return 1;
@@ -79,12 +93,34 @@ public class RateLimiterService {
         if (oldest == null) {
             return 1;
         }
-        long waitMillis = Math.max(0, (oldest + 60_000L) - System.currentTimeMillis());
+        long waitMillis = Math.max(0, (oldest + WINDOW_MILLIS) - System.currentTimeMillis());
         return Math.max(1, waitMillis / 1000L);
+    }
+
+    public int getTrackedKeyCount() {
+        return requestWindows.size();
     }
 
     public void reset() {
         requestWindows.clear();
+    }
+
+    private void evictQueueBefore(ConcurrentLinkedQueue<Long> timestamps, long windowStart) {
+        while (!timestamps.isEmpty()) {
+            Long head = timestamps.peek();
+            if (head != null && head < windowStart) {
+                timestamps.poll();
+            } else {
+                break;
+            }
+        }
+    }
+
+    private void evictExpiredWindows(long windowStart) {
+        requestWindows.entrySet().removeIf(entry -> {
+            evictQueueBefore(entry.getValue(), windowStart);
+            return entry.getValue().isEmpty();
+        });
     }
 
     public enum EndpointCategory {

@@ -1,6 +1,6 @@
 "use client";
 
-import React, { useEffect, useState, Suspense } from "react";
+import React, { useEffect, useState, useRef, Suspense } from "react";
 import Link from "next/link";
 import { useRouter, useSearchParams } from "next/navigation";
 import { apiRequest, setAuthTokens } from "@/lib/api-client";
@@ -9,6 +9,8 @@ import { AlertCircle, CheckCircle2, Loader2, ArrowRight } from "lucide-react";
 function GoogleCallbackContent() {
   const router = useRouter();
   const searchParams = useSearchParams();
+  const handledCodeRef = useRef<string | null>(null);
+  const redirectTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
   const [status, setStatus] = useState<"loading" | "success" | "error">("loading");
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
@@ -40,9 +42,15 @@ function GoogleCallbackContent() {
         return;
       }
 
+      // Prevent duplicate code exchange under React 18 StrictMode
+      if (handledCodeRef.current === code) {
+        return;
+      }
+      handledCodeRef.current = code;
+
       // 3. Validate anti-CSRF state token
       const storedState = typeof window !== "undefined" ? sessionStorage.getItem("bullrun_oauth_state") : null;
-      if (storedState && state && storedState !== state) {
+      if (storedState && state !== storedState) {
         setStatus("error");
         setErrorMessage("Security verification failed: OAuth state mismatch. Please initiate sign in again.");
         return;
@@ -71,7 +79,7 @@ function GoogleCallbackContent() {
           const targetRoute =
             data.user?.roles?.includes("ADMIN") || data.user?.role === "ADMIN" ? "/admin" : "/dashboard";
 
-          setTimeout(() => {
+          redirectTimerRef.current = setTimeout(() => {
             router.push(targetRoute);
           }, 800);
         } else {
@@ -88,6 +96,9 @@ function GoogleCallbackContent() {
 
     return () => {
       isSubscribed = false;
+      if (redirectTimerRef.current) {
+        clearTimeout(redirectTimerRef.current);
+      }
     };
   }, [searchParams, router]);
 

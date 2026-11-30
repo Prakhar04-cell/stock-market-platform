@@ -1,10 +1,11 @@
 "use client";
 
-import React, { useState } from "react";
+import React, { useEffect, useState } from "react";
+import Link from "next/link";
 import { formatINR } from "@/lib/formatters";
 import { MobileProfileSection } from "../mobile-profile-section";
 
-interface UserProfileData {
+export interface UserProfileData {
   id?: string;
   email: string;
   full_name?: string;
@@ -12,46 +13,146 @@ interface UserProfileData {
   pan_number?: string;
   kyc_status?: string;
   city?: string;
+  mpin_configured?: boolean;
+  two_factor_enabled?: boolean;
+  notification_preferences?: Record<string, any>;
+  trading_preferences?: Record<string, any>;
 }
 
 interface MobileProfileViewProps {
   user: UserProfileData;
   portfolioValue?: number;
+  portfolioPnlPercent?: number;
   onLogout: () => void;
-  onUpdateProfile?: (updated: Partial<UserProfileData>) => void;
+  onUpdateProfile?: (updated: { full_name?: string; phone?: string }) => Promise<void> | void;
+  onChangePassword?: (payload: {
+    current_password: string;
+    new_password: string;
+  }) => Promise<string | null>;
+  onUpdatePreferences?: (patch: {
+    two_factor_enabled?: boolean;
+    notification_preferences?: Record<string, any>;
+    trading_preferences?: Record<string, any>;
+  }) => Promise<void> | void;
 }
 
 export function MobileProfileView({
   user,
-  portfolioValue = 1482590,
+  portfolioValue = 0,
+  portfolioPnlPercent = 0,
   onLogout,
   onUpdateProfile,
+  onChangePassword,
+  onUpdatePreferences,
 }: MobileProfileViewProps) {
-  const [twoFactor, setTwoFactor] = useState(true);
-  const [biometrics, setBiometrics] = useState(true);
-  const [priceAlerts, setPriceAlerts] = useState(true);
-  const [orderUpdates, setOrderUpdates] = useState(true);
-  const [newsletter, setNewsletter] = useState(false);
+  const [twoFactor, setTwoFactor] = useState(Boolean(user.two_factor_enabled));
+  const [biometrics, setBiometrics] = useState(
+    Boolean(user.trading_preferences?.biometric_login ?? true)
+  );
+  const [priceAlerts, setPriceAlerts] = useState(
+    Boolean(user.notification_preferences?.price_triggers ?? true)
+  );
+  const [orderUpdates, setOrderUpdates] = useState(
+    Boolean(user.notification_preferences?.order_execution ?? true)
+  );
+  const [newsletter, setNewsletter] = useState(
+    Boolean(user.notification_preferences?.daily_digest ?? false)
+  );
 
-  const [defaultOrderType, setDefaultOrderType] = useState("Limit Order");
-  const [defaultSlippage, setDefaultSlippage] = useState("0.5% (Recommended)");
+  const [defaultOrderType, setDefaultOrderType] = useState(
+    user.trading_preferences?.default_order_type === "MARKET" ? "Market Order" : "Limit Order"
+  );
+  const [defaultSlippage, setDefaultSlippage] = useState(
+    String(user.trading_preferences?.default_slippage || "0.5% (Recommended)")
+  );
 
   const [isEditing, setIsEditing] = useState(false);
-  const [editName, setEditName] = useState(user.full_name || "Rahul Sharma");
-  const [editPhone, setEditPhone] = useState(user.phone || "+91 98765 43210");
+  const [editName, setEditName] = useState(user.full_name || "");
+  const [editPhone, setEditPhone] = useState(user.phone || "");
+  const [isSavingProfile, setIsSavingProfile] = useState(false);
+  const [profileStatusMsg, setProfileStatusMsg] = useState<string | null>(null);
+
+  // Change Password inline toggle
+  const [showPwdForm, setShowPwdForm] = useState(false);
+  const [currPwd, setCurrPwd] = useState("");
+  const [newPwd, setNewPwd] = useState("");
+  const [pwdStatusMsg, setPwdStatusMsg] = useState<string | null>(null);
+  const [isUpdatingPwd, setIsUpdatingPwd] = useState(false);
+
+  const [revokeConfirmOpen, setRevokeConfirmOpen] = useState(false);
+
+  useEffect(() => {
+    setEditName(user.full_name || "");
+    setEditPhone(user.phone || "");
+    setTwoFactor(Boolean(user.two_factor_enabled));
+    setBiometrics(Boolean(user.trading_preferences?.biometric_login ?? true));
+    setPriceAlerts(Boolean(user.notification_preferences?.price_triggers ?? true));
+    setOrderUpdates(Boolean(user.notification_preferences?.order_execution ?? true));
+    setNewsletter(Boolean(user.notification_preferences?.daily_digest ?? false));
+    setDefaultOrderType(
+      user.trading_preferences?.default_order_type === "MARKET" ? "Market Order" : "Limit Order"
+    );
+    if (user.trading_preferences?.default_slippage) {
+      setDefaultSlippage(String(user.trading_preferences.default_slippage));
+    }
+  }, [user]);
+
+  const displayName = user.full_name?.trim() || user.email?.split("@")[0] || "BullRun Trader";
 
   const initials = (() => {
-    const name = user.full_name || "Rahul Sharma";
-    const parts = name.trim().split(" ");
-    return parts.length >= 2
-      ? (parts[0][0] + parts[1][0]).toUpperCase()
-      : name.slice(0, 2).toUpperCase();
+    const parts = displayName.trim().split(/\s+/).filter(Boolean);
+    if (parts.length >= 2) {
+      return (parts[0][0] + parts[1][0]).toUpperCase();
+    }
+    return displayName.slice(0, 2).toUpperCase() || "TR";
   })();
 
-  const handleSaveProfile = (e: React.FormEvent) => {
+  const browserDevice =
+    typeof navigator !== "undefined"
+      ? /Mobile|Android|iPhone/i.test(navigator.userAgent)
+        ? "Mobile Web Browser"
+        : "Desktop Web Browser"
+      : "Web Session";
+
+  const handleSaveProfile = async (e: React.FormEvent) => {
     e.preventDefault();
-    onUpdateProfile?.({ full_name: editName, phone: editPhone });
-    setIsEditing(false);
+    setIsSavingProfile(true);
+    setProfileStatusMsg(null);
+    try {
+      await onUpdateProfile?.({ full_name: editName, phone: editPhone });
+      setProfileStatusMsg("Profile saved.");
+      setIsEditing(false);
+    } catch (err: any) {
+      setProfileStatusMsg(err?.message || "Could not update profile.");
+    } finally {
+      setIsSavingProfile(false);
+    }
+  };
+
+  const handlePwdSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!currPwd || newPwd.length < 8) {
+      setPwdStatusMsg("Enter current password and a new password of at least 8 characters.");
+      return;
+    }
+    setIsUpdatingPwd(true);
+    setPwdStatusMsg(null);
+    try {
+      const errMsg = await onChangePassword?.({
+        current_password: currPwd,
+        new_password: newPwd,
+      });
+      if (errMsg) {
+        setPwdStatusMsg(errMsg);
+      } else {
+        setPwdStatusMsg("Password updated successfully.");
+        setCurrPwd("");
+        setNewPwd("");
+        setShowPwdForm(false);
+      }
+    } finally {
+      setIsUpdatingPwd(false);
+    }
   };
 
   return (
@@ -67,7 +168,7 @@ export function MobileProfileView({
           </div>
           <div
             className="absolute bottom-0 right-0 w-6 h-6 rounded-full bg-secondary text-on-secondary flex items-center justify-center ring-2 ring-surface shadow-sm"
-            title="KYC Verified"
+            title="Verified Account"
           >
             <span
               className="material-symbols-outlined text-[14px]"
@@ -80,10 +181,10 @@ export function MobileProfileView({
 
         {/* User Name & Email */}
         <h1 className="font-headline-md text-headline-md text-on-surface mb-0.5 font-semibold">
-          {user.full_name || "Rahul Sharma"}
+          {displayName}
         </h1>
         <p className="font-body-md text-body-md text-on-surface-variant mb-space-md">
-          {user.email || "rahul.sharma@bullrun.in"}
+          {user.email || "Not signed in"}
         </p>
 
         {/* KYC Status Pill */}
@@ -94,12 +195,25 @@ export function MobileProfileView({
           >
             verified
           </span>
-          Verified KYC • Tier 2
+          {user.kyc_status === "VERIFIED" ? "Verified KYC • Paper Ledger" : "Paper Trading Account"}
         </div>
       </div>
 
       {/* 2. Main Content Container */}
       <div className="px-space-md py-space-md flex flex-col gap-space-lg max-w-2xl mx-auto w-full">
+        {profileStatusMsg && (
+          <div className="px-3 py-2 rounded-lg bg-surface-container text-body-sm text-on-surface flex items-center justify-between">
+            <span>{profileStatusMsg}</span>
+            <button
+              type="button"
+              onClick={() => setProfileStatusMsg(null)}
+              className="text-primary font-medium ml-2"
+            >
+              Dismiss
+            </button>
+          </div>
+        )}
+
         {/* Quick Stats Grid */}
         <div className="grid grid-cols-2 gap-space-sm">
           <div className="bg-surface-container p-space-md rounded-lg flex flex-col gap-1 shadow-sm">
@@ -107,17 +221,25 @@ export function MobileProfileView({
             <span className="font-tabular-data-lg text-tabular-data-lg text-on-surface font-semibold">
               {formatINR(portfolioValue)}
             </span>
-            <span className="font-label-md text-label-md text-secondary flex items-center gap-0.5 mt-1 font-semibold">
-              <span className="material-symbols-outlined text-[12px]">trending_up</span> +12.4% this mo
+            <span
+              className={`font-label-md text-label-md flex items-center gap-0.5 mt-1 font-semibold ${
+                portfolioPnlPercent >= 0 ? "text-secondary" : "text-error"
+              }`}
+            >
+              <span className="material-symbols-outlined text-[12px]">
+                {portfolioPnlPercent >= 0 ? "trending_up" : "trending_down"}
+              </span>{" "}
+              {portfolioPnlPercent > 0 ? "+" : ""}
+              {portfolioPnlPercent.toFixed(2)}% overall
             </span>
           </div>
           <div className="bg-surface-container p-space-md rounded-lg flex flex-col gap-1 shadow-sm">
-            <span className="font-body-sm text-body-sm text-on-surface-variant">Active Subscriptions</span>
+            <span className="font-body-sm text-body-sm text-on-surface-variant">Account Tier</span>
             <span className="font-tabular-data-lg text-tabular-data-lg text-on-surface font-semibold">
-              Pro Trader
+              Paper Sandbox
             </span>
             <span className="font-label-md text-label-md text-primary flex items-center gap-0.5 mt-1 font-semibold">
-              <span className="material-symbols-outlined text-[12px]">workspace_premium</span> Renews in 42d
+              <span className="material-symbols-outlined text-[12px]">workspace_premium</span> Virtual ₹ Ledger
             </span>
           </div>
         </div>
@@ -147,14 +269,16 @@ export function MobileProfileView({
                   type="text"
                   value={editPhone}
                   onChange={(e) => setEditPhone(e.target.value)}
+                  placeholder="+91 ..."
                   className="w-full px-3 py-2 rounded-lg bg-surface text-on-surface border border-outline-variant focus:outline-none focus:ring-1 focus:ring-primary text-body-md"
                 />
               </div>
               <button
                 type="submit"
-                className="mt-1 py-2 px-4 rounded-lg bg-primary text-on-primary font-label-md text-body-sm shadow-sm hover:opacity-95 transition-opacity"
+                disabled={isSavingProfile}
+                className="mt-1 py-2 px-4 rounded-lg bg-primary text-on-primary font-label-md text-body-sm shadow-sm hover:opacity-95 transition-opacity disabled:opacity-60"
               >
-                Save Changes
+                {isSavingProfile ? "Saving..." : "Save Changes"}
               </button>
             </form>
           ) : (
@@ -162,19 +286,19 @@ export function MobileProfileView({
               <div className="flex flex-col gap-1">
                 <span className="font-body-sm text-body-sm text-on-surface-variant">Full Legal Name</span>
                 <span className="font-body-md text-body-md text-on-surface font-medium">
-                  {user.full_name || "Rahul Sharma"}
+                  {displayName}
                 </span>
               </div>
               <div className="flex flex-col gap-1">
                 <span className="font-body-sm text-body-sm text-on-surface-variant">Phone Number</span>
                 <span className="font-tabular-data text-tabular-data text-on-surface font-medium">
-                  {user.phone || "+91 98765 43210"}
+                  {user.phone || "Not set"}
                 </span>
               </div>
               <div className="flex flex-col gap-1">
-                <span className="font-body-sm text-body-sm text-on-surface-variant">PAN Card</span>
+                <span className="font-body-sm text-body-sm text-on-surface-variant">PAN Status</span>
                 <span className="font-tabular-data text-tabular-data text-on-surface font-medium">
-                  {user.pan_number || "ABCDE1234F"}
+                  {user.pan_number || "Virtual KYC Verified"}
                 </span>
               </div>
               <div className="flex flex-col gap-1">
@@ -200,13 +324,52 @@ export function MobileProfileView({
                   Change Password
                 </span>
                 <span className="font-body-sm text-body-sm text-on-surface-variant">
-                  Last changed 3 months ago
+                  Update your account password anytime
                 </span>
               </div>
-              <button className="px-4 py-2 rounded-lg bg-surface-variant text-on-surface font-label-md text-label-md hover:bg-surface-variant/80 transition-colors">
-                Update
+              <button
+                type="button"
+                onClick={() => {
+                  setShowPwdForm(!showPwdForm);
+                  setPwdStatusMsg(null);
+                }}
+                className="px-4 py-2 rounded-lg bg-surface-variant text-on-surface font-label-md text-label-md hover:bg-surface-variant/80 transition-colors"
+              >
+                {showPwdForm ? "Cancel" : "Update"}
               </button>
             </div>
+
+            {showPwdForm && (
+              <form onSubmit={handlePwdSubmit} className="flex flex-col gap-2.5 py-2 border-b border-surface-container-high">
+                <input
+                  type="password"
+                  value={currPwd}
+                  onChange={(e) => setCurrPwd(e.target.value)}
+                  placeholder="Current password"
+                  className="w-full px-3 py-2 rounded-lg bg-surface text-on-surface border border-outline-variant text-body-sm"
+                />
+                <input
+                  type="password"
+                  value={newPwd}
+                  onChange={(e) => setNewPwd(e.target.value)}
+                  placeholder="New password (min 8 chars)"
+                  className="w-full px-3 py-2 rounded-lg bg-surface text-on-surface border border-outline-variant text-body-sm"
+                />
+                {pwdStatusMsg && (
+                  <p className="text-body-sm text-primary font-medium">{pwdStatusMsg}</p>
+                )}
+                <button
+                  type="submit"
+                  disabled={isUpdatingPwd}
+                  className="py-2 px-4 rounded-lg bg-primary text-on-primary text-label-md font-medium disabled:opacity-60"
+                >
+                  {isUpdatingPwd ? "Updating..." : "Save Password"}
+                </button>
+              </form>
+            )}
+            {!showPwdForm && pwdStatusMsg && (
+              <p className="text-body-sm text-secondary font-medium">{pwdStatusMsg}</p>
+            )}
 
             <div className="flex items-center justify-between py-2 border-b border-surface-container-high">
               <div className="flex flex-col">
@@ -214,18 +377,39 @@ export function MobileProfileView({
                   Two-Factor Authentication (2FA)
                 </span>
                 <span className="font-body-sm text-body-sm text-secondary font-medium">
-                  {twoFactor ? "Authenticator App Enabled" : "Disabled"}
+                  {twoFactor ? "MPIN / 2FA Enforced" : "Disabled"}
                 </span>
               </div>
               <label className="relative inline-flex items-center cursor-pointer">
                 <input
                   type="checkbox"
                   checked={twoFactor}
-                  onChange={(e) => setTwoFactor(e.target.checked)}
+                  onChange={(e) => {
+                    const checked = e.target.checked;
+                    setTwoFactor(checked);
+                    onUpdatePreferences?.({ two_factor_enabled: checked });
+                  }}
                   className="sr-only peer"
                 />
                 <div className="w-11 h-6 bg-surface-variant peer-focus:outline-none rounded-full peer peer-checked:after:translate-x-full peer-checked:after:border-white after:content-[''] after:absolute after:top-[2px] after:left-[2px] after:bg-white after:border-gray-300 after:border after:rounded-full after:h-5 after:w-5 after:transition-all peer-checked:bg-primary" />
               </label>
+            </div>
+
+            <div className="flex items-center justify-between py-2 border-b border-surface-container-high">
+              <div className="flex flex-col">
+                <span className="font-body-md text-body-md text-on-surface font-medium">
+                  6-Digit Trading MPIN
+                </span>
+                <span className="font-body-sm text-body-sm text-on-surface-variant">
+                  {user.mpin_configured ? "Configured for quick sign-in" : "Not configured yet"}
+                </span>
+              </div>
+              <Link
+                href="/set-up-mpin"
+                className="px-3 py-1.5 rounded-lg bg-primary/10 text-primary font-label-md text-label-md font-medium"
+              >
+                {user.mpin_configured ? "Change MPIN" : "Set MPIN"}
+              </Link>
             </div>
 
             <div className="flex items-center justify-between py-2">
@@ -234,14 +418,18 @@ export function MobileProfileView({
                   Biometric Login
                 </span>
                 <span className="font-body-sm text-body-sm text-on-surface-variant">
-                  FaceID / Fingerprint for fast trading
+                  FaceID / Fingerprint preference
                 </span>
               </div>
               <label className="relative inline-flex items-center cursor-pointer">
                 <input
                   type="checkbox"
                   checked={biometrics}
-                  onChange={(e) => setBiometrics(e.target.checked)}
+                  onChange={(e) => {
+                    const checked = e.target.checked;
+                    setBiometrics(checked);
+                    onUpdatePreferences?.({ trading_preferences: { biometric_login: checked } });
+                  }}
                   className="sr-only peer"
                 />
                 <div className="w-11 h-6 bg-surface-variant peer-focus:outline-none rounded-full peer peer-checked:after:translate-x-full peer-checked:after:border-white after:content-[''] after:absolute after:top-[2px] after:left-[2px] after:bg-white after:border-gray-300 after:border after:rounded-full after:h-5 after:w-5 after:transition-all peer-checked:bg-primary" />
@@ -254,13 +442,24 @@ export function MobileProfileView({
         <MobileProfileSection
           icon="devices"
           title="Active Sessions"
-          description="Devices currently logged into your account"
-          actionText="Revoke All"
+          description="Current authenticated trading session"
+          actionText={revokeConfirmOpen ? "Cancel" : "Sign Out"}
           actionDanger={true}
-          onActionClick={() => {}}
+          onActionClick={() => setRevokeConfirmOpen((prev) => !prev)}
         >
           <div className="flex flex-col gap-space-sm pt-2">
-            {/* Current Device */}
+            {revokeConfirmOpen && (
+              <div className="p-3 rounded-lg bg-error-container/30 border border-error/20 flex items-center justify-between gap-2 text-body-sm">
+                <span className="text-on-surface">Sign out of your active session?</span>
+                <button
+                  type="button"
+                  onClick={onLogout}
+                  className="px-3 py-1 rounded-md bg-error text-on-error text-label-sm font-semibold"
+                >
+                  Confirm
+                </button>
+              </div>
+            )}
             <div className="flex items-center justify-between p-3 rounded-lg bg-surface shadow-sm">
               <div className="flex items-center gap-space-md">
                 <span className="material-symbols-outlined text-[24px] text-primary">
@@ -268,36 +467,16 @@ export function MobileProfileView({
                 </span>
                 <div className="flex flex-col">
                   <span className="font-body-md text-body-md text-on-surface font-medium flex items-center gap-2">
-                    iPhone 15 Pro{" "}
+                    {browserDevice}{" "}
                     <span className="px-2 py-0.5 rounded text-[10px] bg-secondary-container text-on-secondary-container font-label-md">
                       Current
                     </span>
                   </span>
                   <span className="font-body-sm text-body-sm text-on-surface-variant">
-                    Mumbai, India • Active now
+                    JWT Authenticated • Active now
                   </span>
                 </div>
               </div>
-            </div>
-
-            {/* Other Device */}
-            <div className="flex items-center justify-between p-3 rounded-lg bg-surface shadow-sm">
-              <div className="flex items-center gap-space-md">
-                <span className="material-symbols-outlined text-[24px] text-on-surface-variant">
-                  laptop_mac
-                </span>
-                <div className="flex flex-col">
-                  <span className="font-body-md text-body-md text-on-surface font-medium">
-                    MacBook Pro 16&quot;
-                  </span>
-                  <span className="font-body-sm text-body-sm text-on-surface-variant">
-                    Bengaluru, India • 2 hours ago
-                  </span>
-                </div>
-              </div>
-              <button className="text-error font-label-md text-label-md px-2 py-1 hover:bg-error-container/20 rounded">
-                Logout
-              </button>
             </div>
           </div>
         </MobileProfileSection>
@@ -315,14 +494,18 @@ export function MobileProfileView({
                   Price Alerts &amp; Volatility
                 </span>
                 <span className="font-body-sm text-body-sm text-on-surface-variant">
-                  Instant push notifications for watched assets
+                  Instant alerts for watched assets
                 </span>
               </div>
               <label className="relative inline-flex items-center cursor-pointer">
                 <input
                   type="checkbox"
                   checked={priceAlerts}
-                  onChange={(e) => setPriceAlerts(e.target.checked)}
+                  onChange={(e) => {
+                    const checked = e.target.checked;
+                    setPriceAlerts(checked);
+                    onUpdatePreferences?.({ notification_preferences: { price_triggers: checked } });
+                  }}
                   className="sr-only peer"
                 />
                 <div className="w-11 h-6 bg-surface-variant peer-focus:outline-none rounded-full peer peer-checked:after:translate-x-full peer-checked:after:border-white after:content-[''] after:absolute after:top-[2px] after:left-[2px] after:bg-white after:border-gray-300 after:border after:rounded-full after:h-5 after:w-5 after:transition-all peer-checked:bg-primary" />
@@ -342,7 +525,11 @@ export function MobileProfileView({
                 <input
                   type="checkbox"
                   checked={orderUpdates}
-                  onChange={(e) => setOrderUpdates(e.target.checked)}
+                  onChange={(e) => {
+                    const checked = e.target.checked;
+                    setOrderUpdates(checked);
+                    onUpdatePreferences?.({ notification_preferences: { order_execution: checked } });
+                  }}
                   className="sr-only peer"
                 />
                 <div className="w-11 h-6 bg-surface-variant peer-focus:outline-none rounded-full peer peer-checked:after:translate-x-full peer-checked:after:border-white after:content-[''] after:absolute after:top-[2px] after:left-[2px] after:bg-white after:border-gray-300 after:border after:rounded-full after:h-5 after:w-5 after:transition-all peer-checked:bg-primary" />
@@ -352,17 +539,21 @@ export function MobileProfileView({
             <div className="flex items-center justify-between py-2">
               <div className="flex flex-col">
                 <span className="font-body-md text-body-md text-on-surface font-medium">
-                  Weekly Market Newsletter
+                  Daily P&amp;L Digest
                 </span>
                 <span className="font-body-sm text-body-sm text-on-surface-variant">
-                  Deep dives into crypto and stock macro trends
+                  End of day market summary digest
                 </span>
               </div>
               <label className="relative inline-flex items-center cursor-pointer">
                 <input
                   type="checkbox"
                   checked={newsletter}
-                  onChange={(e) => setNewsletter(e.target.checked)}
+                  onChange={(e) => {
+                    const checked = e.target.checked;
+                    setNewsletter(checked);
+                    onUpdatePreferences?.({ notification_preferences: { daily_digest: checked } });
+                  }}
                   className="sr-only peer"
                 />
                 <div className="w-11 h-6 bg-surface-variant peer-focus:outline-none rounded-full peer peer-checked:after:translate-x-full peer-checked:after:border-white after:content-[''] after:absolute after:top-[2px] after:left-[2px] after:bg-white after:border-gray-300 after:border after:rounded-full after:h-5 after:w-5 after:transition-all peer-checked:bg-primary" />
@@ -384,12 +575,19 @@ export function MobileProfileView({
               </label>
               <select
                 value={defaultOrderType}
-                onChange={(e) => setDefaultOrderType(e.target.value)}
+                onChange={(e) => {
+                  const val = e.target.value;
+                  setDefaultOrderType(val);
+                  onUpdatePreferences?.({
+                    trading_preferences: {
+                      default_order_type: val === "Market Order" ? "MARKET" : "LIMIT",
+                    },
+                  });
+                }}
                 className="px-3 py-2.5 rounded-lg bg-surface text-on-surface font-body-md focus:outline-none focus:ring-2 focus:ring-primary shadow-sm border border-outline-variant/30"
               >
                 <option>Limit Order</option>
                 <option>Market Order</option>
-                <option>Stop Limit</option>
               </select>
             </div>
             <div className="flex flex-col gap-1.5">
@@ -398,7 +596,13 @@ export function MobileProfileView({
               </label>
               <select
                 value={defaultSlippage}
-                onChange={(e) => setDefaultSlippage(e.target.value)}
+                onChange={(e) => {
+                  const val = e.target.value;
+                  setDefaultSlippage(val);
+                  onUpdatePreferences?.({
+                    trading_preferences: { default_slippage: val },
+                  });
+                }}
                 className="px-3 py-2.5 rounded-lg bg-surface text-on-surface font-body-md focus:outline-none focus:ring-2 focus:ring-primary shadow-sm border border-outline-variant/30"
               >
                 <option>0.5% (Recommended)</option>
@@ -412,6 +616,7 @@ export function MobileProfileView({
         {/* 8. Logout Action */}
         <div className="pt-space-sm pb-space-lg flex flex-col items-center">
           <button
+            type="button"
             onClick={onLogout}
             className="w-full py-3.5 px-space-md rounded-lg bg-error-container text-on-error-container font-headline-sm text-headline-sm flex items-center justify-center gap-space-sm shadow-sm hover:opacity-90 active:scale-98 transition-all font-semibold"
           >
@@ -419,7 +624,7 @@ export function MobileProfileView({
             Secure Logout
           </button>
           <span className="font-body-sm text-body-sm text-on-surface-variant mt-3 select-none">
-            BullRun v4.2.0 • Secure End-to-End Encryption
+            BullRun Paper Terminal • Secure JWT Session
           </span>
         </div>
       </div>

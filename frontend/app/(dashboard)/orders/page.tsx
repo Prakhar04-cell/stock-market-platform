@@ -34,9 +34,32 @@ interface OrderItem {
   status: "OPEN" | "FILLED" | "COMPLETED" | "CANCELLED" | "REJECTED" | "PENDING";
   filled_quantity: number;
   average_execution_price?: number;
+  rejection_reason?: string | null;
   created_at: string;
   trade_charges?: number;
   executions?: OrderExecution[];
+}
+
+function normalizeOrdersList(rawOrders: any[]): OrderItem[] {
+  return (rawOrders || []).map((o) => {
+    const execCharges = Array.isArray(o.executions)
+      ? o.executions.reduce((sum: number, ex: any) => sum + Number(ex.trade_charges || 0), 0)
+      : 0;
+    return {
+      ...o,
+      symbol: String(o.symbol || "").toUpperCase(),
+      product_type: o.product_type || "CNC",
+      quantity: Number(o.quantity ?? 0),
+      filled_quantity: Number(o.filled_quantity ?? 0),
+      price: o.price !== undefined && o.price !== null ? Number(o.price) : undefined,
+      stop_price: o.stop_price !== undefined && o.stop_price !== null ? Number(o.stop_price) : undefined,
+      average_execution_price:
+        o.average_execution_price !== undefined && o.average_execution_price !== null
+          ? Number(o.average_execution_price)
+          : undefined,
+      trade_charges: o.trade_charges !== undefined ? Number(o.trade_charges) : execCharges,
+    };
+  });
 }
 
 export default function OrdersPage() {
@@ -56,46 +79,113 @@ export default function OrdersPage() {
   // Slide-over drawer state
   const [selectedOrder, setSelectedOrder] = useState<OrderItem | null>(null);
 
+  // Cancel confirmation & banner state
+  const [cancelConfirmOrder, setCancelConfirmOrder] = useState<OrderItem | null>(null);
+  const [orderBanner, setOrderBanner] = useState<{ type: "error" | "success"; text: string } | null>(null);
+
+  // Modify Order Modal state
+  const [modifyOrderTarget, setModifyOrderTarget] = useState<OrderItem | null>(null);
+  const [modifyQty, setModifyQty] = useState("1");
+  const [modifyPrice, setModifyPrice] = useState("");
+  const [modifyStopPrice, setModifyStopPrice] = useState("");
+  const [isModifying, setIsModifying] = useState(false);
+  const [modifyError, setModifyError] = useState<string | null>(null);
+
   // New order modal
   const [newOrderModalOpen, setNewOrderModalOpen] = useState(false);
 
-  const loadOrders = useCallback(async () => {
-    setIsLoading(true);
+  const loadOrders = useCallback(async (silent = false) => {
+    if (!silent) setIsLoading(true);
     try {
-      const data = await apiRequest<OrderItem[]>("/api/v1/orders");
-      if (data && data.length > 0) {
-        setOrders(data);
-      } else {
-        setOrders([]);
-      }
+      const data = await apiRequest<any[]>("/api/v1/orders");
+      setOrders(normalizeOrdersList(data || []));
     } catch {
-      setOrders([]);
+      if (!silent) setOrders([]);
     } finally {
-      setIsLoading(false);
+      if (!silent) setIsLoading(false);
     }
   }, []);
 
   useEffect(() => {
-    loadOrders();
-    const interval = setInterval(loadOrders, 12000);
+    loadOrders(false);
+    const interval = setInterval(() => loadOrders(true), 12000);
     return () => clearInterval(interval);
   }, [loadOrders]);
 
-  // Cancel order handler
-  const handleCancelOrder = async (orderId: string) => {
-    if (!confirm(`Cancel this open order (${orderId})? Reserved margin will be returned to your wallet.`))
+  const openModifyModal = (ord: OrderItem) => {
+    setModifyOrderTarget(ord);
+    setModifyQty(String(Math.max(1, ord.quantity)));
+    setModifyPrice(ord.price !== undefined ? String(ord.price) : "");
+    setModifyStopPrice(ord.stop_price !== undefined ? String(ord.stop_price) : "");
+    setModifyError(null);
+  };
+
+  const handleModifySubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!modifyOrderTarget) return;
+    const qtyNum = parseFloat(modifyQty);
+    if (!Number.isFinite(qtyNum) || qtyNum <= 0) {
+      setModifyError("Quantity must be greater than 0.");
       return;
+    }
+    const bodyPayload: Record<string, number> = { quantity: qtyNum };
+    if (modifyPrice.trim()) {
+      const pNum = parseFloat(modifyPrice);
+      if (!Number.isFinite(pNum) || pNum <= 0) {
+        setModifyError("Limit price must be a positive number.");
+        return;
+      }
+      bodyPayload.price = pNum;
+    }
+    if (modifyStopPrice.trim()) {
+      const sNum = parseFloat(modifyStopPrice);
+      if (!Number.isFinite(sNum) || sNum <= 0) {
+        setModifyError("Trigger price must be a positive number.");
+        return;
+      }
+      bodyPayload.stop_price = sNum;
+    }
+
+    setIsModifying(true);
+    setModifyError(null);
+    try {
+      await apiRequest(`/api/v1/orders/${modifyOrderTarget.id}`, {
+        method: "PATCH",
+        body: bodyPayload,
+      });
+      setOrderBanner({ type: "success", text: `Updated order for ${modifyOrderTarget.symbol}.` });
+      setModifyOrderTarget(null);
+      setSelectedOrder(null);
+      await loadOrders(true);
+    } catch (err: any) {
+      setModifyError(err?.message || "Failed to modify open order.");
+    } finally {
+      setIsModifying(false);
+    }
+  };
+
+  // Cancel order handler
+  const requestCancelOrder = (orderId: string) => {
+    const found = orders.find((o) => o.id === orderId) || selectedOrder;
+    if (found) {
+      setCancelConfirmOrder(found);
+    }
+  };
+
+  const executeCancelOrder = async () => {
+    if (!cancelConfirmOrder) return;
+    const orderId = cancelConfirmOrder.id;
     setCancellingId(orderId);
+    setOrderBanner(null);
     try {
       await apiRequest(`/api/v1/orders/${orderId}`, { method: "DELETE" });
-      await loadOrders();
-    } catch {
-      // Optimistically update
-      setOrders((prev) =>
-        prev.map((o) => (o.id === orderId ? { ...o, status: "CANCELLED" } : o))
-      );
+      setOrderBanner({ type: "success", text: `Cancelled ${cancelConfirmOrder.symbol} order. Margin released.` });
+      await loadOrders(true);
+    } catch (err: any) {
+      setOrderBanner({ type: "error", text: err?.message || "Failed to cancel order on server." });
     } finally {
       setCancellingId(null);
+      setCancelConfirmOrder(null);
       setSelectedOrder(null);
     }
   };
@@ -113,7 +203,7 @@ export default function OrdersPage() {
   const executedVolume = useMemo(() => {
     return orders
       .filter((o) => o.status === "COMPLETED" || o.status === "FILLED")
-      .reduce((acc, o) => acc + o.filled_quantity * (o.price || 0), 0);
+      .reduce((acc, o) => acc + o.filled_quantity * (o.average_execution_price || o.price || 0), 0);
   }, [orders]);
 
   // Filtered orders list
@@ -188,6 +278,7 @@ export default function OrdersPage() {
       price: o.price,
       average_execution_price: o.average_execution_price,
       status: o.status,
+      rejection_reason: o.rejection_reason,
       created_at: o.created_at,
     }));
   }, [orders]);
@@ -227,8 +318,8 @@ export default function OrdersPage() {
             <span className="text-body-sm text-outline font-medium">Total Orders Today</span>
             <div className="flex items-baseline justify-between mt-space-sm">
               <span className="text-headline-md font-semibold text-on-surface">{counts.all}</span>
-              <span className="text-label-sm text-tertiary flex items-center font-medium">
-                <span className="material-symbols-outlined text-[14px]">trending_up</span> +12%
+              <span className="text-label-sm text-outline font-medium">
+                Paper Ledger
               </span>
             </div>
           </div>
@@ -243,7 +334,7 @@ export default function OrdersPage() {
             <span className="text-body-sm text-outline font-medium">Executed Volume</span>
             <div className="flex items-baseline justify-between mt-space-sm">
               <span className="text-headline-md font-semibold text-on-surface">
-                {formatINR(executedVolume > 0 ? executedVolume : 1428450)}
+                {formatINR(executedVolume)}
               </span>
               <span className="text-label-sm text-tertiary font-medium">{counts.completed} Filled</span>
             </div>
@@ -332,7 +423,8 @@ export default function OrdersPage() {
                 <option value="">Order Type (All)</option>
                 <option value="MARKET">Market</option>
                 <option value="LIMIT">Limit</option>
-                <option value="SL">Stop Loss</option>
+                <option value="STOP">Stop</option>
+                <option value="STOP_LIMIT">Stop Limit</option>
               </select>
             </div>
             <div>
@@ -348,6 +440,7 @@ export default function OrdersPage() {
             </div>
             <div className="flex items-center gap-space-xs">
               <button
+                type="button"
                 onClick={() => {
                   setSearchQuery("");
                   setProductFilter("");
@@ -359,7 +452,8 @@ export default function OrdersPage() {
                 Reset
               </button>
               <button
-                onClick={loadOrders}
+                type="button"
+                onClick={() => loadOrders(false)}
                 className="flex-1 py-space-xs px-space-md bg-primary-container text-on-primary-container rounded-lg text-label-md font-medium transition-colors flex items-center justify-center gap-1"
               >
                 <span className="material-symbols-outlined text-[16px]">refresh</span>
@@ -368,6 +462,21 @@ export default function OrdersPage() {
             </div>
           </div>
         </div>
+
+        {orderBanner && (
+          <div
+            className={`mb-4 px-4 py-2.5 rounded-xl text-xs font-medium flex items-center justify-between border ${
+              orderBanner.type === "success"
+                ? "bg-emerald-50 text-emerald-700 border-emerald-200"
+                : "bg-rose-50 text-rose-700 border-rose-200"
+            }`}
+          >
+            <span>{orderBanner.text}</span>
+            <button type="button" onClick={() => setOrderBanner(null)} className="underline ml-3">
+              Dismiss
+            </button>
+          </div>
+        )}
 
         {/* Data Table Container */}
         <div className="bg-surface-container-lowest rounded-xl shadow-sm overflow-hidden mb-space-xl border border-outline-variant/20">
@@ -389,7 +498,7 @@ export default function OrdersPage() {
               <tbody className="divide-y divide-surface-container text-tabular-data text-on-surface">
                 {filteredOrders.length === 0 ? (
                   <tr>
-                    <td colSpan={8} className="py-12 text-center text-outline">
+                    <td colSpan={9} className="py-12 text-center text-outline">
                       <div className="flex flex-col items-center justify-center gap-2">
                         <span className="material-symbols-outlined text-[36px] text-outline/60">receipt_long</span>
                         <p className="font-semibold text-on-surface">No orders found</p>
@@ -461,7 +570,11 @@ export default function OrdersPage() {
                         </div>
                       </td>
                       <td className="py-space-md px-space-md">
-                        <div className="font-medium">{formatINR(ord.price || 0)}</div>
+                        <div className="font-medium">
+                          {ord.average_execution_price || ord.price
+                            ? formatINR(ord.average_execution_price || ord.price || 0)
+                            : "Market"}
+                        </div>
                       </td>
                       <td className="py-space-md px-space-md">
                         {isOpen && (
@@ -487,7 +600,7 @@ export default function OrdersPage() {
                         )}
                       </td>
                       <td className="py-space-md px-space-md">
-                        <span className="text-outline">{formatINR(ord.trade_charges ?? 18.25)}</span>
+                        <span className="text-outline">{formatINR(ord.trade_charges ?? 0)}</span>
                       </td>
                       <td
                         className="py-space-md px-space-md text-right"
@@ -497,14 +610,16 @@ export default function OrdersPage() {
                           {isOpen ? (
                             <>
                               <button
-                                onClick={() => setSelectedOrder(ord)}
+                                type="button"
+                                onClick={() => openModifyModal(ord)}
                                 className="px-2.5 py-1 rounded bg-surface-container hover:bg-surface-container-highest text-on-surface text-label-sm transition-colors font-medium"
                               >
                                 Modify
                               </button>
                               <button
+                                type="button"
                                 disabled={cancellingId === ord.id}
-                                onClick={() => handleCancelOrder(ord.id)}
+                                onClick={() => requestCancelOrder(ord.id)}
                                 className="px-2.5 py-1 rounded bg-error-container text-on-error-container hover:bg-error-container/80 text-label-sm transition-colors font-medium"
                               >
                                 {cancellingId === ord.id ? "..." : "Cancel"}
@@ -512,6 +627,7 @@ export default function OrdersPage() {
                             </>
                           ) : (
                             <button
+                              type="button"
                               onClick={() => setSelectedOrder(ord)}
                               className="px-2.5 py-1 rounded bg-surface-container hover:bg-surface-container-highest text-on-surface text-label-sm transition-colors font-medium"
                             >
@@ -568,7 +684,9 @@ export default function OrdersPage() {
                 </div>
                 <div className="text-right">
                   <span className="text-headline-sm font-semibold text-on-surface">
-                    {formatINR(selectedOrder.price || 0)}
+                    {selectedOrder.average_execution_price || selectedOrder.price
+                      ? formatINR(selectedOrder.average_execution_price || selectedOrder.price || 0)
+                      : "Market"}
                   </span>
                   <span className="block text-body-sm text-outline">
                     {selectedOrder.quantity} Qty
@@ -596,6 +714,12 @@ export default function OrdersPage() {
                   <span className="text-outline">Status</span>
                   <span className="font-semibold text-primary">{selectedOrder.status}</span>
                 </div>
+                {selectedOrder.rejection_reason && (
+                  <div className="flex justify-between py-2 border-b border-surface-container/60 gap-4">
+                    <span className="text-outline">Rejection Reason</span>
+                    <span className="font-medium text-error text-right">{selectedOrder.rejection_reason}</span>
+                  </div>
+                )}
                 <div className="flex justify-between py-2 border-b border-surface-container/60">
                   <span className="text-outline">Order Timestamp</span>
                   <span className="font-tabular-data text-on-surface">
@@ -603,9 +727,9 @@ export default function OrdersPage() {
                   </span>
                 </div>
                 <div className="flex justify-between py-2 border-b border-surface-container/60">
-                  <span className="text-outline">Estimated Taxes &amp; Charges</span>
+                  <span className="text-outline">Taxes &amp; Charges</span>
                   <span className="font-tabular-data text-on-surface font-medium">
-                    {formatINR(selectedOrder.trade_charges ?? 18.25)}
+                    {formatINR(selectedOrder.trade_charges ?? 0)}
                   </span>
                 </div>
               </div>
@@ -616,15 +740,17 @@ export default function OrdersPage() {
               {selectedOrder.status === "OPEN" || selectedOrder.status === "PENDING" ? (
                 <>
                   <button
-                    onClick={() => handleCancelOrder(selectedOrder.id)}
+                    type="button"
+                    onClick={() => requestCancelOrder(selectedOrder.id)}
                     className="flex-1 py-space-sm bg-error-container text-on-error-container rounded-lg font-label-md font-semibold hover:bg-error-container/80 transition-colors"
                   >
                     Cancel Order
                   </button>
                   <button
+                    type="button"
                     onClick={() => {
+                      openModifyModal(selectedOrder);
                       setSelectedOrder(null);
-                      setNewOrderModalOpen(true);
                     }}
                     className="flex-1 py-space-sm bg-primary text-on-primary rounded-lg font-label-md font-semibold hover:bg-primary/90 transition-colors shadow-sm"
                   >
@@ -633,6 +759,7 @@ export default function OrdersPage() {
                 </>
               ) : (
                 <button
+                  type="button"
                   onClick={() => setSelectedOrder(null)}
                   className="w-full py-space-sm bg-surface-container hover:bg-surface-container-high text-on-surface rounded-lg font-label-md transition-colors"
                 >
@@ -651,10 +778,123 @@ export default function OrdersPage() {
           orders={mobileOrdersData}
           isLoading={isLoading}
           onNewOrder={() => setNewOrderModalOpen(true)}
-          onCancelOrder={handleCancelOrder}
+          onCancelOrder={requestCancelOrder}
+          onModifyOrder={(id) => {
+            const ord = orders.find((o) => o.id === id);
+            if (ord) openModifyModal(ord);
+          }}
           cancellingId={cancellingId}
         />
       </div>
+
+      {/* Cancel Order Confirmation Modal */}
+      {cancelConfirmOrder && (
+        <div className="fixed inset-0 z-50 bg-black/40 backdrop-blur-xs flex items-center justify-center p-4">
+          <div className="bg-white border border-slate-200 rounded-2xl max-w-sm w-full p-5 space-y-4 shadow-xl">
+            <h3 className="text-base font-semibold text-slate-900">Cancel Open Order?</h3>
+            <p className="text-xs text-slate-600">
+              Cancel <span className="font-semibold">{cancelConfirmOrder.side} {cancelConfirmOrder.quantity} {cancelConfirmOrder.symbol}</span> (#{cancelConfirmOrder.id.slice(0, 8)})? Any reserved virtual margin will be unlocked immediately.
+            </p>
+            <div className="flex gap-2 justify-end">
+              <button
+                type="button"
+                onClick={() => setCancelConfirmOrder(null)}
+                className="px-3.5 py-2 rounded-lg border border-slate-200 text-xs font-medium text-slate-700 hover:bg-slate-50"
+              >
+                Keep Order
+              </button>
+              <button
+                type="button"
+                disabled={cancellingId === cancelConfirmOrder.id}
+                onClick={executeCancelOrder}
+                className="px-3.5 py-2 rounded-lg bg-rose-600 text-white text-xs font-semibold hover:bg-rose-700 disabled:opacity-60"
+              >
+                {cancellingId === cancelConfirmOrder.id ? "Cancelling..." : "Confirm Cancel"}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Modify Open Order Modal */}
+      {modifyOrderTarget && (
+        <div className="fixed inset-0 z-50 bg-black/40 backdrop-blur-xs flex items-center justify-center p-4">
+          <form
+            onSubmit={handleModifySubmit}
+            className="bg-white border border-slate-200 rounded-2xl max-w-sm w-full p-5 space-y-4 shadow-xl"
+          >
+            <div>
+              <h3 className="text-base font-semibold text-slate-900">
+                Modify {modifyOrderTarget.symbol} Order
+              </h3>
+              <p className="text-xs text-slate-500">
+                {modifyOrderTarget.side} • {modifyOrderTarget.order_type}
+              </p>
+            </div>
+            {modifyError && (
+              <div className="p-2.5 rounded-lg bg-rose-50 border border-rose-200 text-rose-700 text-xs">
+                {modifyError}
+              </div>
+            )}
+            <div className="space-y-3 text-xs">
+              <div>
+                <label className="block font-medium text-slate-700 mb-1">Quantity</label>
+                <input
+                  type="number"
+                  min="1"
+                  step="1"
+                  value={modifyQty}
+                  onChange={(e) => setModifyQty(e.target.value)}
+                  className="w-full px-3 py-2 border border-slate-200 rounded-lg font-mono text-slate-900"
+                  required
+                />
+              </div>
+              {modifyOrderTarget.order_type !== "MARKET" && (
+                <div>
+                  <label className="block font-medium text-slate-700 mb-1">Limit Price (₹)</label>
+                  <input
+                    type="number"
+                    min="0.05"
+                    step="0.05"
+                    value={modifyPrice}
+                    onChange={(e) => setModifyPrice(e.target.value)}
+                    className="w-full px-3 py-2 border border-slate-200 rounded-lg font-mono text-slate-900"
+                  />
+                </div>
+              )}
+              {(modifyOrderTarget.order_type === "STOP" || modifyOrderTarget.order_type === "STOP_LIMIT") && (
+                <div>
+                  <label className="block font-medium text-slate-700 mb-1">Trigger Stop Price (₹)</label>
+                  <input
+                    type="number"
+                    min="0.05"
+                    step="0.05"
+                    value={modifyStopPrice}
+                    onChange={(e) => setModifyStopPrice(e.target.value)}
+                    className="w-full px-3 py-2 border border-slate-200 rounded-lg font-mono text-slate-900"
+                  />
+                </div>
+              )}
+            </div>
+            <div className="flex gap-2 justify-end pt-1">
+              <button
+                type="button"
+                onClick={() => setModifyOrderTarget(null)}
+                className="px-3.5 py-2 rounded-lg border border-slate-200 text-xs font-medium text-slate-700 hover:bg-slate-50"
+              >
+                Cancel
+              </button>
+              <button
+                type="submit"
+                disabled={isModifying}
+                className="px-4 py-2 rounded-lg bg-primary text-on-primary text-xs font-semibold hover:opacity-90 disabled:opacity-60"
+              >
+                {isModifying ? "Updating..." : "Save Changes"}
+              </button>
+            </div>
+          </form>
+        </div>
+      )}
 
       {/* New Order Modal (Shared by both views) */}
       {newOrderModalOpen && (
@@ -666,7 +906,7 @@ export default function OrdersPage() {
           initialSide="BUY"
           onOrderPlaced={() => {
             setNewOrderModalOpen(false);
-            loadOrders();
+            loadOrders(true);
           }}
         />
       )}

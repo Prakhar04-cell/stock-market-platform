@@ -18,7 +18,7 @@ from app.models.market import Stock
 from app.models.trading import Order, OrderExecution
 from app.models.user import User
 from app.models.wallet import Wallet
-from app.schemas.orders import OrderCreate, OrderExecutionResponse, OrderResponse
+from app.schemas.orders import OrderCreate, OrderExecutionResponse, OrderResponse, OrderUpdate
 from app.services.audit_service import record_audit_log
 
 router = APIRouter(prefix="/orders", tags=["Orders & Trading Foundation"])
@@ -141,6 +141,42 @@ async def create_order(
             "execution_engine": "PAPER_TRADING",
         },
     )
+
+    return await get_order_by_id(order.id, current_user, db)
+
+
+@router.patch("/{order_id}", response_model=OrderResponse, summary="Modify open paper limit order")
+async def modify_order(
+    order_id: str,
+    order_in: OrderUpdate,
+    current_user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+):
+    """Modify quantity or limit price of an OPEN/PENDING limit order."""
+    from app.services.paper_trading.execution_service import paper_execution_service
+
+    order = await paper_execution_service.modify_order(
+        order_id=order_id,
+        user_id=current_user.id,
+        quantity=order_in.quantity,
+        price=order_in.price,
+        stop_price=order_in.stop_price,
+        db=db,
+    )
+
+    await record_audit_log(
+        db=db,
+        action="PAPER_ORDER_MODIFIED",
+        entity_type="order",
+        user_id=current_user.id,
+        entity_id=order.id,
+        new_values={
+            "quantity": str(order.quantity),
+            "price": str(order.price) if order.price else None,
+            "status": order.status,
+        },
+    )
+    await db.commit()
 
     return await get_order_by_id(order.id, current_user, db)
 

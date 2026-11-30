@@ -48,12 +48,14 @@ class PortfolioService:
         quotes_map = await quote_service.get_quotes(symbols) if symbols else {}
 
         total_invested = Decimal("0.0000")
+        invested_for_quoted = Decimal("0.0000")
         total_current_value = Decimal("0.0000")
         holdings_list: List[Dict[str, Any]] = []
 
         for h in holdings:
             symbol = h.stock.symbol if h.stock else "UNKNOWN"
             stock_name = h.stock.name if h.stock else symbol
+            sector = h.stock.sector if h.stock else None
             qty = h.quantity
             avg_price = h.average_buy_price
             invested = qty * avg_price
@@ -67,6 +69,7 @@ class PortfolioService:
                 unrealized_pnl = current_val - invested
                 pnl_pct = (unrealized_pnl / invested * Decimal("100")) if invested > 0 else Decimal("0.0000")
                 total_current_value += current_val
+                invested_for_quoted += invested
                 status = quote.status if quote else "LIVE"
             else:
                 current_val = None
@@ -79,6 +82,7 @@ class PortfolioService:
                 "stock_id": h.stock_id,
                 "symbol": symbol,
                 "name": stock_name,
+                "sector": sector,
                 "quantity": qty,
                 "average_buy_price": avg_price,
                 "invested_value": invested,
@@ -91,20 +95,32 @@ class PortfolioService:
                 "status": status,
             })
 
-        # Calculate realized P&L from historical SELL order executions
-        # Query filled SELL orders with executions
-        sell_stmt = (
-            select(OrderExecution)
-            .join(Order)
-            .where(Order.user_id == user_id, Order.side == "SELL", Order.status == "FILLED")
+        # Calculate realized P&L accurately using weighted-average cost basis across FILLED orders
+        filled_orders_stmt = (
+            select(Order)
+            .where(Order.user_id == user_id, Order.status == "FILLED")
+            .options(selectinload(Order.executions))
+            .order_by(Order.created_at.asc())
         )
-        sell_executions = (await db.execute(sell_stmt)).scalars().all()
+        filled_orders = (await db.execute(filled_orders_stmt)).scalars().all()
         realized_pnl = Decimal("0.0000")
-        for sexec in sell_executions:
-            # Approximate realized pnl after charges
-            realized_pnl += (sexec.execution_price * sexec.executed_quantity) - sexec.trade_charges
+        cost_tracker: Dict[str, Dict[str, Decimal]] = {}
+        for ord_obj in filled_orders:
+            tracker = cost_tracker.setdefault(
+                ord_obj.stock_id,
+                {"qty": Decimal("0.0000"), "avg_cost": Decimal("0.0000")},
+            )
+            for ex in sorted(ord_obj.executions, key=lambda x: x.executed_at):
+                if ord_obj.side == "BUY":
+                    total_cost = (tracker["qty"] * tracker["avg_cost"]) + (ex.executed_quantity * ex.execution_price)
+                    tracker["qty"] += ex.executed_quantity
+                    if tracker["qty"] > Decimal("0"):
+                        tracker["avg_cost"] = total_cost / tracker["qty"]
+                elif ord_obj.side == "SELL":
+                    realized_pnl += ((ex.execution_price - tracker["avg_cost"]) * ex.executed_quantity) - ex.trade_charges
+                    tracker["qty"] = max(Decimal("0.0000"), tracker["qty"] - ex.executed_quantity)
 
-        unrealized_total = (total_current_value - total_invested) if total_current_value > 0 else Decimal("0.0000")
+        unrealized_total = (total_current_value - invested_for_quoted) if invested_for_quoted > 0 else Decimal("0.0000")
         total_pnl = unrealized_total + realized_pnl
         portfolio_total_value = total_balance + total_current_value
 

@@ -68,6 +68,8 @@ async def get_wallet_summary(db: AsyncSession, user_id: str) -> dict:
     wallet = await get_wallet_by_user_id(db, user_id)
     if not wallet:
         wallet = await create_user_wallet(db, user_id)
+        await db.commit()
+        await db.refresh(wallet)
 
     # Compute invested value from user's holdings
     holdings_stmt = select(Holding).where(Holding.user_id == user_id)

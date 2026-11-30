@@ -67,9 +67,15 @@ export function MobileExploreView({
     }
 
     if (activeCategory === "Large Cap") {
-      list = list.filter((s) => ["RELIANCE", "TCS", "HDFCBANK", "INFY", "ICICIBANK", "SBIN"].includes(s.symbol));
+      list = list.filter((s) => ["RELIANCE", "TCS", "HDFCBANK", "INFY", "ICICIBANK", "SBIN", "BHARTIARTL", "LT"].includes(s.symbol));
     } else if (activeCategory === "Mid Cap") {
       list = list.filter((s) => !["RELIANCE", "TCS", "HDFCBANK", "INFY"].includes(s.symbol));
+    } else if (activeCategory === "High Yield") {
+      const highYield = ["ITC", "ONGC", "COALINDIA", "POWERGRID", "NTPC", "HDFCBANK", "TCS"];
+      const matches = list.filter((s) => highYield.includes(s.symbol));
+      list = matches.length > 0 ? matches : list;
+    } else if (activeCategory === "Sectors") {
+      list = [...list].sort((a, b) => (a.sector || "").localeCompare(b.sector || ""));
     }
 
     if (activeTab === "gainers") {
@@ -101,9 +107,13 @@ export function MobileExploreView({
       <div className="flex flex-col gap-space-md">
         <div className="flex items-center justify-between">
           <h2 className="font-headline-sm text-on-surface font-semibold">Trending Sectors</h2>
-          <span className="text-primary font-label-md text-body-sm hover:underline cursor-pointer">
+          <button
+            type="button"
+            onClick={() => setActiveCategory("Sectors")}
+            className="text-primary font-label-md text-body-sm hover:underline"
+          >
             View All
-          </span>
+          </button>
         </div>
         <div className="grid grid-cols-3 gap-space-sm">
           {displaySectors.map((sector) => (
@@ -114,6 +124,7 @@ export function MobileExploreView({
               change={`${sector.changePercent >= 0 ? "+" : ""}${sector.changePercent}%`}
               isPositive={sector.changePercent >= 0}
               icon={sector.icon}
+              onClick={() => setSearchQuery(sector.name.split(" ")[0])}
             />
           ))}
         </div>

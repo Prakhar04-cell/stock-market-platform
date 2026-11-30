@@ -15,9 +15,15 @@ import org.springframework.transaction.annotation.Transactional;
 import java.math.BigDecimal;
 import java.math.RoundingMode;
 import java.util.ArrayList;
+import java.util.HashMap;
 import java.util.List;
+import java.util.Map;
 import java.util.Optional;
 
+/**
+ * Computes realized, unrealized, and intraday P&amp;L attribution across active holdings
+ * and executed paper trades using exact {@link BigDecimal} math.
+ */
 @Service
 public class PnLCalculator {
 
@@ -46,15 +52,19 @@ public class PnLCalculator {
         BigDecimal dayPnl = BigDecimal.ZERO;
 
         List<HoldingAnalyticsDto> positions = new ArrayList<>();
+        Map<String, BigDecimal> avgCostByStockId = new HashMap<>();
 
         for (Holding h : holdings) {
             BigDecimal qty = h.getQuantity() != null ? h.getQuantity() : BigDecimal.ZERO;
             BigDecimal avgBuy = h.getAverageBuyPrice() != null ? h.getAverageBuyPrice() : BigDecimal.ZERO;
+            if (h.getStockId() != null && avgBuy.compareTo(BigDecimal.ZERO) > 0) {
+                avgCostByStockId.put(h.getStockId(), avgBuy);
+            }
+
             BigDecimal invested = qty.multiply(avgBuy).setScale(4, RoundingMode.HALF_UP);
 
-            // Fetch latest market price
             Optional<MarketPrice> mktOpt = marketPriceRepository.findLatestByStockId(h.getStockId());
-            BigDecimal curPrice = avgBuy; // default to avg buy if market price not yet available
+            BigDecimal curPrice = avgBuy;
             BigDecimal dayChange = BigDecimal.ZERO;
 
             if (mktOpt.isPresent()) {
@@ -103,7 +113,29 @@ public class PnLCalculator {
             positions.add(dto);
         }
 
-        // Calculate realized P&L from filled SELL orders
+        // Accumulate weighted average BUY fill prices per stock for MARKET SELL cost basis lookup
+        Map<String, BigDecimal> buyCostSumByStock = new HashMap<>();
+        Map<String, BigDecimal> buyQtySumByStock = new HashMap<>();
+        for (Order o : orders) {
+            if ("BUY".equalsIgnoreCase(o.getSide()) && "FILLED".equalsIgnoreCase(o.getStatus()) && o.getStockId() != null) {
+                BigDecimal buyPrice = o.getAverageExecutionPrice() != null ? o.getAverageExecutionPrice() : o.getPrice();
+                BigDecimal filledQty = o.getFilledQuantity() != null && o.getFilledQuantity().compareTo(BigDecimal.ZERO) > 0
+                    ? o.getFilledQuantity()
+                    : o.getQuantity();
+                if (buyPrice != null && filledQty != null && filledQty.compareTo(BigDecimal.ZERO) > 0) {
+                    buyCostSumByStock.merge(o.getStockId(), buyPrice.multiply(filledQty), BigDecimal::add);
+                    buyQtySumByStock.merge(o.getStockId(), filledQty, BigDecimal::add);
+                }
+            }
+        }
+        for (Map.Entry<String, BigDecimal> entry : buyQtySumByStock.entrySet()) {
+            if (entry.getValue().compareTo(BigDecimal.ZERO) > 0 && !avgCostByStockId.containsKey(entry.getKey())) {
+                BigDecimal avg = buyCostSumByStock.get(entry.getKey())
+                    .divide(entry.getValue(), 4, RoundingMode.HALF_UP);
+                avgCostByStockId.put(entry.getKey(), avg);
+            }
+        }
+
         BigDecimal realizedPnl = BigDecimal.ZERO;
         for (Order o : orders) {
             if ("SELL".equalsIgnoreCase(o.getSide()) && "FILLED".equalsIgnoreCase(o.getStatus())) {
@@ -112,12 +144,12 @@ public class PnLCalculator {
                     ? o.getFilledQuantity()
                     : o.getQuantity();
 
-                if (avgSellPrice != null && filledQty != null && o.getStock() != null) {
-                    // Approximate cost basis from holding avg price or limit price
-                    BigDecimal costBasis = o.getPrice() != null ? o.getPrice() : avgSellPrice;
+                if (avgSellPrice != null && filledQty != null && (o.getStock() != null || o.getStockId() != null)) {
+                    BigDecimal costBasis = o.getPrice() != null
+                        ? o.getPrice()
+                        : avgCostByStockId.getOrDefault(o.getStockId(), avgSellPrice);
                     BigDecimal tradeGrossPnl = avgSellPrice.subtract(costBasis).multiply(filledQty);
 
-                    // Subtract executions trade charges
                     BigDecimal charges = BigDecimal.ZERO;
                     if (o.getExecutions() != null) {
                         for (OrderExecution exec : o.getExecutions()) {

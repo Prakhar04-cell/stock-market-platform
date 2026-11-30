@@ -33,6 +33,8 @@ export default function AdminMonitoringPage() {
   const [lastRefreshed, setLastRefreshed] = useState<string>("");
   const [isAdminAuthorized, setIsAdminAuthorized] = useState<boolean>(true);
   const [isMonitoringUnavailable, setIsMonitoringUnavailable] = useState<boolean>(false);
+  const [upstoxActionLoading, setUpstoxActionLoading] = useState<boolean>(false);
+  const [upstoxActionMsg, setUpstoxActionMsg] = useState<string | null>(null);
 
   const loadHealthData = useCallback(async () => {
     setIsLoading(true);
@@ -52,7 +54,6 @@ export default function AdminMonitoringPage() {
         setIsAdminAuthorized(true);
         anySuccess = true;
       } else {
-        // If 403 Forbidden or unauthorized, record non-admin state
         setIsAdminAuthorized(false);
       }
 
@@ -455,13 +456,13 @@ export default function AdminMonitoringPage() {
             <p className="text-[10px] text-[#9CA3AF]">High/Critical severity</p>
           </div>
 
-          {/* 3. Resolved Alerts */}
+          {/* 3. Total Security Events */}
           <div className="p-3 bg-[#F8FAFC] border border-[#E5E7EB] rounded-xl space-y-1">
-            <span className="text-[11px] text-[#6B7280] font-normal block">Resolved Alerts</span>
+            <span className="text-[11px] text-[#6B7280] font-normal block">Security Events</span>
             <span className="font-semibold text-emerald-600">
-              0
+              {securitySummary?.totalEvents ?? 0}
             </span>
-            <p className="text-[10px] text-[#9CA3AF]">Auto-mitigated events</p>
+            <p className="text-[10px] text-[#9CA3AF]">Audited telemetry events</p>
           </div>
 
           {/* 4. Failed Auth Attempts */}
@@ -560,24 +561,62 @@ export default function AdminMonitoringPage() {
           </div>
         </div>
 
-        <div className="flex items-center gap-2">
+        <div className="flex flex-col items-end gap-1.5">
           {!isUpstoxAuth ? (
-            <a
-              href={`${API_BASE_URL}/api/v1/upstox/auth/login?redirect=true`}
-              target="_blank"
-              rel="noopener noreferrer"
-              className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-[#F97316] hover:bg-[#EA580C] text-white text-xs font-medium shadow-xs transition-colors"
+            <button
+              type="button"
+              disabled={upstoxActionLoading}
+              onClick={async () => {
+                setUpstoxActionLoading(true);
+                setUpstoxActionMsg(null);
+                try {
+                  const res = await apiRequest<{ authorization_url?: string }>(
+                    "/api/v1/upstox/auth/login?redirect=false"
+                  );
+                  if (res?.authorization_url) {
+                    window.open(res.authorization_url, "_blank", "noopener,noreferrer");
+                  } else {
+                    setUpstoxActionMsg("Upstox authorization URL was not returned.");
+                  }
+                } catch (err: any) {
+                  setUpstoxActionMsg(
+                    err?.message || "Upstox Client ID is not configured on backend."
+                  );
+                } finally {
+                  setUpstoxActionLoading(false);
+                }
+              }}
+              className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-[#F97316] hover:bg-[#EA580C] text-white text-xs font-medium shadow-xs transition-colors disabled:opacity-60"
             >
-              <span>Authorize Upstox</span>
+              <span>{upstoxActionLoading ? "Checking..." : "Authorize Upstox"}</span>
               <ExternalLink className="w-3.5 h-3.5" />
-            </a>
+            </button>
           ) : (
-            <a
-              href={`${API_BASE_URL}/api/v1/upstox/auth/disconnect`}
-              className="px-3 py-1.5 rounded-xl border border-[#E5E7EB] text-[#DC2626] hover:bg-[#FEF2F2] text-xs font-medium transition-colors"
+            <button
+              type="button"
+              disabled={upstoxActionLoading}
+              onClick={async () => {
+                setUpstoxActionLoading(true);
+                setUpstoxActionMsg(null);
+                try {
+                  await apiRequest("/api/v1/upstox/auth/disconnect", { method: "POST" });
+                  setUpstoxActionMsg("Upstox market data provider disconnected.");
+                  await loadHealthData();
+                } catch (err: any) {
+                  setUpstoxActionMsg(err?.message || "Failed to disconnect Upstox session.");
+                } finally {
+                  setUpstoxActionLoading(false);
+                }
+              }}
+              className="px-3 py-1.5 rounded-xl border border-[#E5E7EB] text-[#DC2626] hover:bg-[#FEF2F2] text-xs font-medium transition-colors disabled:opacity-60"
             >
-              Disconnect Session
-            </a>
+              {upstoxActionLoading ? "Disconnecting..." : "Disconnect Session"}
+            </button>
+          )}
+          {upstoxActionMsg && (
+            <span className="text-[11px] text-[#D97706] font-medium max-w-xs text-right">
+              {upstoxActionMsg}
+            </span>
           )}
         </div>
       </div>

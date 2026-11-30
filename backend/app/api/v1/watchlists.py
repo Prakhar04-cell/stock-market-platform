@@ -1,4 +1,5 @@
-from typing import List
+from decimal import Decimal
+from typing import Any, Dict, List, Optional
 from fastapi import APIRouter, Depends, status
 from sqlalchemy import delete, select
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -22,7 +23,16 @@ from app.schemas.watchlists import (
 router = APIRouter(prefix="/watchlists", tags=["Watchlists"])
 
 
-def _format_stock_response(stock: Stock) -> StockResponse:
+def _format_stock_response(stock: Stock, quote: Optional[Any] = None) -> StockResponse:
+    ltp = quote.ltp if quote else None
+    day_change = quote.change if quote else None
+    day_change_pct = quote.change_percent if quote else None
+    market_status = quote.status if quote else "WAITING_FOR_MARKET_DATA"
+    market_msg = (
+        f"Live market feed active ({quote.status})"
+        if quote
+        else "Waiting for live quote."
+    )
     return StockResponse(
         id=stock.id,
         exchange_code=stock.exchange.code if stock.exchange else "NSE",
@@ -33,17 +43,20 @@ def _format_stock_response(stock: Stock) -> StockResponse:
         lot_size=stock.lot_size,
         tick_size=stock.tick_size,
         is_tradable=stock.is_tradable,
-        market_data_status="WAITING_FOR_MARKET_DATA",
-        market_data_message="Waiting for market data provider connection (Phase 2).",
-        ltp=None,
-        day_change=None,
-        day_change_percent=None,
+        market_data_status=market_status,
+        market_data_message=market_msg,
+        ltp=Decimal(str(ltp)) if ltp is not None else None,
+        day_change=Decimal(str(day_change)) if day_change is not None else None,
+        day_change_percent=Decimal(str(day_change_pct)) if day_change_pct is not None else None,
+        volume=quote.volume if quote and getattr(quote, "volume", None) is not None else None,
     )
 
 
-def _format_watchlist_response(wl: Watchlist) -> WatchlistResponse:
+def _format_watchlist_response(wl: Watchlist, quotes: Optional[Dict[str, Any]] = None) -> WatchlistResponse:
+    qmap = quotes or {}
     items = []
     for item in wl.items:
+        q = qmap.get(item.stock.symbol) or qmap.get(item.stock.symbol.upper()) if item.stock else None
         items.append(
             WatchlistItemResponse(
                 id=item.id,
@@ -51,7 +64,7 @@ def _format_watchlist_response(wl: Watchlist) -> WatchlistResponse:
                 stock_id=item.stock_id,
                 display_order=item.display_order,
                 added_at=item.added_at,
-                stock=_format_stock_response(item.stock),
+                stock=_format_stock_response(item.stock, q),
             )
         )
     return WatchlistResponse(
@@ -62,6 +75,23 @@ def _format_watchlist_response(wl: Watchlist) -> WatchlistResponse:
         updated_at=wl.updated_at,
         items=items,
     )
+
+
+async def _fetch_watchlist_quotes(watchlists: List[Watchlist]) -> Dict[str, Any]:
+    from app.services.market_data.quote_service import quote_service
+
+    symbols = list({
+        item.stock.symbol
+        for wl in watchlists
+        for item in wl.items
+        if item.stock and item.stock.symbol
+    })
+    if not symbols:
+        return {}
+    try:
+        return await quote_service.get_quotes(symbols)
+    except Exception:
+        return {}
 
 
 @router.get("", response_model=List[WatchlistResponse], summary="List all user watchlists")
@@ -80,8 +110,9 @@ async def list_watchlists(
         )
     )
     res = await db.execute(stmt)
-    watchlists = res.scalars().all()
-    return [_format_watchlist_response(w) for w in watchlists]
+    watchlists = list(res.scalars().all())
+    quotes = await _fetch_watchlist_quotes(watchlists)
+    return [_format_watchlist_response(w, quotes) for w in watchlists]
 
 
 @router.post("", response_model=WatchlistResponse, status_code=status.HTTP_201_CREATED, summary="Create a new watchlist")
@@ -211,7 +242,16 @@ async def remove_stock_from_watchlist(
         WatchlistItem.watchlist_id == watchlist_id,
         WatchlistItem.stock_id == stock_id,
     )
-    await db.execute(del_stmt)
+    res = await db.execute(del_stmt)
+    if res.rowcount == 0:
+        # Also allow removing by WatchlistItem.id if passed
+        del_by_item = delete(WatchlistItem).where(
+            WatchlistItem.watchlist_id == watchlist_id,
+            WatchlistItem.id == stock_id,
+        )
+        res2 = await db.execute(del_by_item)
+        if res2.rowcount == 0:
+            raise ResourceNotFoundError(resource="WatchlistItem", identifier=stock_id)
     await db.commit()
     return {"success": True, "message": "Stock removed from watchlist."}
 
@@ -229,4 +269,5 @@ async def get_watchlist_by_id(watchlist_id: str, current_user: User, db: AsyncSe
     wl = (await db.execute(stmt)).scalar_one_or_none()
     if not wl:
         raise ResourceNotFoundError(resource="Watchlist", identifier=watchlist_id)
-    return _format_watchlist_response(wl)
+    quotes = await _fetch_watchlist_quotes([wl])
+    return _format_watchlist_response(wl, quotes)

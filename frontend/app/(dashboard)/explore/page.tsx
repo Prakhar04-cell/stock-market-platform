@@ -5,7 +5,7 @@ import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { apiRequest } from "@/lib/api-client";
 import { useMarketWebSocket, marketWs } from "@/lib/market-ws";
-import { getRecentlyViewed, RecentlyViewedItem } from "@/lib/recently-viewed";
+import { getRecentlyViewed, clearRecentlyViewed, RecentlyViewedItem } from "@/lib/recently-viewed";
 import { OrderPadModal } from "@/components/trading/order-pad-modal";
 import {
   formatINR,
@@ -112,11 +112,13 @@ export default function ExplorePage() {
     stockId: string;
     name?: string;
     side: "BUY" | "SELL";
+    quantity?: number;
   } | null>(null);
 
-  // 7. Quick Execute Widget State
+  // 7. Quick Execute Widget & Live Ticker State
   const [quickSymbol, setQuickSymbol] = useState("");
   const [quickQuantity, setQuickQuantity] = useState("10");
+  const [tickerIndices, setTickerIndices] = useState<Array<{ name: string; symbol: string; value: number | null; change_percent: number | null }>>([]);
 
   // Load Recently Viewed from localStorage and fetch quotes
   const loadRecent = useCallback(async () => {
@@ -262,6 +264,7 @@ export default function ExplorePage() {
 
     const unsubs = categoryStocks.map((stock) => {
       return marketWs.subscribe(stock.symbol, (update) => {
+        if (!update.ltp || update.ltp <= 0) return;
         setCategoryStocks((prev) =>
           prev.map((item) => {
             if (item.symbol === update.symbol.toUpperCase()) {
@@ -311,6 +314,11 @@ export default function ExplorePage() {
     loadRecent();
     loadMostTraded();
     loadMovers();
+    apiRequest<{ indices: any[] }>("/api/v1/market/ticker")
+      .then((res) => {
+        if (res?.indices) setTickerIndices(res.indices);
+      })
+      .catch(() => {});
   }, [loadRecent, loadMostTraded, loadMovers]);
 
   // Handle Quick Execute Review
@@ -318,10 +326,12 @@ export default function ExplorePage() {
     e.preventDefault();
     const sym = quickSymbol.trim().toUpperCase();
     if (!sym) return;
+    const qty = Math.max(1, parseInt(quickQuantity, 10) || 1);
     setOrderModalStock({
       symbol: sym,
       stockId: sym,
       side: "BUY",
+      quantity: qty,
     });
   };
 
@@ -411,8 +421,9 @@ export default function ExplorePage() {
               </h2>
               {recentlyViewed.length > 0 && (
                 <button
+                  type="button"
                   onClick={() => {
-                    localStorage.removeItem("bullrun_recently_viewed");
+                    clearRecentlyViewed();
                     setRecentlyViewed([]);
                   }}
                   className="font-label-sm text-primary hover:underline"
@@ -426,8 +437,8 @@ export default function ExplorePage() {
               <div className="grid grid-cols-2 sm:grid-cols-4 gap-space-md">
                 {recentlyViewed.slice(0, 4).map((item) => {
                   const q = recentQuotes[item.symbol.toUpperCase()];
-                  const ltp = q?.ltp ?? 1420.0;
-                  const changePct = q?.change_percent ?? 0.85;
+                  const ltp = q?.ltp;
+                  const changePct = q?.change_percent ?? 0;
                   const isPositive = changePct >= 0;
 
                   return (
@@ -449,15 +460,17 @@ export default function ExplorePage() {
                       </div>
                       <div className="flex items-baseline justify-between pt-space-xs">
                         <span className="font-tabular-data font-semibold text-on-surface">
-                          {formatINR(ltp)}
+                          {ltp !== undefined && ltp > 0 ? formatINR(ltp) : "—"}
                         </span>
-                        <span
-                          className={`font-tabular-data text-label-sm font-medium ${
-                            isPositive ? "text-tertiary" : "text-error"
-                          }`}
-                        >
-                          {formatPercentage(changePct)}
-                        </span>
+                        {q && (
+                          <span
+                            className={`font-tabular-data text-label-sm font-medium ${
+                              isPositive ? "text-tertiary" : "text-error"
+                            }`}
+                          >
+                            {formatPercentage(changePct)}
+                          </span>
+                        )}
                       </div>
                     </Link>
                   );
@@ -535,7 +548,7 @@ export default function ExplorePage() {
           </div>
 
           {/* Category Filtered Stock Table */}
-          <div className="flex flex-col gap-space-md">
+          <div id="screens" className="flex flex-col gap-space-md scroll-mt-20">
             <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-space-sm">
               <div className="flex items-center gap-space-sm">
                 <h2 className="font-headline-sm text-on-surface flex items-center gap-space-xs">
@@ -840,19 +853,22 @@ export default function ExplorePage() {
             </div>
 
             {/* Stocks in News */}
-            <NewsHeadlinesFeed maxItems={4} />
+            <div id="news" className="scroll-mt-20">
+              <NewsHeadlinesFeed maxItems={4} />
+            </div>
           </div>
 
           {/* Popular ETFs & Bonds */}
           <div className="grid grid-cols-1 xl:grid-cols-2 gap-space-xl">
             {/* Popular ETFs */}
-            <div className="flex flex-col gap-space-md">
+            <div id="etfs" className="flex flex-col gap-space-md scroll-mt-20">
               <div className="flex items-center justify-between">
                 <h2 className="font-headline-sm text-on-surface flex items-center gap-space-xs">
                   <span className="material-symbols-outlined text-primary text-[20px]">pie_chart</span>
                   <span>Popular ETFs</span>
                 </h2>
                 <button
+                  type="button"
                   onClick={() => router.push("/terminal")}
                   className="font-label-sm text-primary hover:underline"
                 >
@@ -889,7 +905,7 @@ export default function ExplorePage() {
             </div>
 
             {/* Bonds */}
-            <div className="flex flex-col gap-space-md">
+            <div id="bonds" className="flex flex-col gap-space-md scroll-mt-20">
               <div className="flex items-center justify-between">
                 <h2 className="font-headline-sm text-on-surface flex items-center gap-space-xs">
                   <span className="material-symbols-outlined text-primary text-[20px]">account_balance</span>
@@ -919,6 +935,39 @@ export default function ExplorePage() {
               </div>
             </div>
           </div>
+
+          {/* IPO Watchlist & Commodities Reference */}
+          <div className="grid grid-cols-1 xl:grid-cols-2 gap-space-xl">
+            <div id="ipo" className="bg-surface-container-lowest p-space-lg rounded-xl shadow-sm border border-outline-variant/20 flex flex-col gap-space-sm scroll-mt-20">
+              <div className="flex items-center justify-between">
+                <h2 className="font-headline-sm text-on-surface flex items-center gap-space-xs">
+                  <span className="material-symbols-outlined text-primary text-[20px]">rocket_launch</span>
+                  <span>IPO &amp; Primary Markets</span>
+                </h2>
+                <Link href="/watchlist" className="font-label-sm text-primary hover:underline">
+                  Track Listings
+                </Link>
+              </div>
+              <p className="font-body-sm text-on-surface-variant">
+                Newly listed NSE &amp; BSE equities become tradable in Paper Mode once symbols settle in the instrument master. Use search or Watchlists to monitor recent listings.
+              </p>
+            </div>
+
+            <div id="commodities" className="bg-surface-container-lowest p-space-lg rounded-xl shadow-sm border border-outline-variant/20 flex flex-col gap-space-sm scroll-mt-20">
+              <div className="flex items-center justify-between">
+                <h2 className="font-headline-sm text-on-surface flex items-center gap-space-xs">
+                  <span className="material-symbols-outlined text-primary text-[20px]">toll</span>
+                  <span>Commodities &amp; Bullion ETFs</span>
+                </h2>
+                <Link href="/stocks/GOLDBEES" className="font-label-sm text-primary hover:underline">
+                  Trade GOLDBEES
+                </Link>
+              </div>
+              <p className="font-body-sm text-on-surface-variant">
+                Gain simulated commodity exposure via NSE-listed Gold &amp; Silver ETFs (`GOLDBEES`, `SILVERBEES`) directly from your paper trading account.
+              </p>
+            </div>
+          </div>
         </div>
 
         {/* Right Side Market Summary Panel */}
@@ -934,34 +983,47 @@ export default function ExplorePage() {
             </p>
             {/* Indices List */}
             <div className="flex flex-col gap-space-sm pt-space-xs font-tabular-data">
-              <div className="flex items-center justify-between p-space-sm bg-surface-container-low rounded-lg">
-                <span className="font-medium text-on-surface">NIFTY 50</span>
-                <div className="text-right">
-                  <span className="font-semibold text-on-surface">25,790.95</span>
-                  <span className="text-label-sm text-tertiary ml-space-xs">+0.58%</span>
-                </div>
-              </div>
-              <div className="flex items-center justify-between p-space-sm bg-surface-container-low rounded-lg">
-                <span className="font-medium text-on-surface">SENSEX</span>
-                <div className="text-right">
-                  <span className="font-semibold text-on-surface">84,544.30</span>
-                  <span className="text-label-sm text-tertiary ml-space-xs">+0.45%</span>
-                </div>
-              </div>
-              <div className="flex items-center justify-between p-space-sm bg-surface-container-low rounded-lg">
-                <span className="font-medium text-on-surface">BANK NIFTY</span>
-                <div className="text-right">
-                  <span className="font-semibold text-on-surface">53,793.20</span>
-                  <span className="text-label-sm text-tertiary ml-space-xs">+0.82%</span>
-                </div>
-              </div>
-              <div className="flex items-center justify-between p-space-sm bg-surface-container-low rounded-lg">
-                <span className="font-medium text-on-surface">INDIA VIX</span>
-                <div className="text-right">
-                  <span className="font-semibold text-on-surface">12.85</span>
-                  <span className="text-label-sm text-tertiary ml-space-xs">-2.40%</span>
-                </div>
-              </div>
+              {(tickerIndices.length > 0
+                ? tickerIndices.slice(0, 4)
+                : [
+                    { name: "NIFTY 50", symbol: "NIFTY 50", value: null, change_percent: null },
+                    { name: "SENSEX", symbol: "SENSEX", value: null, change_percent: null },
+                    { name: "BANKNIFTY", symbol: "BANKNIFTY", value: null, change_percent: null },
+                    { name: "FINNIFTY", symbol: "FINNIFTY", value: null, change_percent: null },
+                  ]
+              ).map((idxItem) => {
+                const pct = idxItem.change_percent;
+                const isPosIdx = (pct ?? 0) >= 0;
+                const slugMap: Record<string, string> = {
+                  "NIFTY 50": "nifty",
+                  "SENSEX": "sensex",
+                  "BANKNIFTY": "banknifty",
+                  "MIDCPNIFTY": "midcpnifty",
+                  "FINNIFTY": "finnifty",
+                };
+                const slug = slugMap[idxItem.name] || encodeURIComponent(idxItem.symbol);
+                return (
+                  <Link
+                    key={idxItem.name}
+                    href={`/indices/${slug}`}
+                    className="flex items-center justify-between p-space-sm bg-surface-container-low hover:bg-surface-container rounded-lg transition-colors"
+                  >
+                    <span className="font-medium text-on-surface">{idxItem.name}</span>
+                    <div className="text-right">
+                      <span className="font-semibold text-on-surface">
+                        {idxItem.value !== null && idxItem.value !== undefined
+                          ? formatIndianNumber(idxItem.value)
+                          : "—"}
+                      </span>
+                      {pct !== null && pct !== undefined && (
+                        <span className={`text-label-sm ml-space-xs ${isPosIdx ? "text-tertiary" : "text-error"}`}>
+                          {formatPercentage(pct)}
+                        </span>
+                      )}
+                    </div>
+                  </Link>
+                );
+              })}
             </div>
           </div>
 
@@ -1026,7 +1088,7 @@ export default function ExplorePage() {
       <div className="block md:hidden mobile-stitch">
         <MobileExploreView
           stocks={mobileExploreStocks}
-          isLoading={isLoadingMostTraded || isLoadingMovers}
+          isLoading={isLoadingCategory || isLoadingMostTraded || isLoadingMovers}
           onBuy={(sym, name) =>
             setOrderModalStock({
               symbol: sym,
@@ -1054,7 +1116,9 @@ export default function ExplorePage() {
           symbol={orderModalStock.symbol}
           stockId={orderModalStock.stockId}
           companyName={orderModalStock.name}
+          defaultSide={orderModalStock.side}
           initialSide={orderModalStock.side}
+          initialQuantity={orderModalStock.quantity}
         />
       )}
     </>

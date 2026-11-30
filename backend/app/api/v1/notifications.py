@@ -97,3 +97,23 @@ async def mark_all_notifications_read(
     await db.execute(stmt)
     await db.commit()
     return {"success": True, "message": "All notifications marked as read"}
+
+
+@router.delete("/{notification_id}", summary="Delete / dismiss a notification")
+async def delete_notification(
+    notification_id: str,
+    current_user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+):
+    """Delete a single notification belonging to the current user."""
+    stmt = select(Notification).where(
+        Notification.id == notification_id,
+        Notification.user_id == current_user.id,
+    )
+    notif = (await db.execute(stmt)).scalar_one_or_none()
+    if not notif:
+        raise HTTPException(status_code=404, detail="Notification not found")
+
+    await db.delete(notif)
+    await db.commit()
+    return {"success": True, "message": "Notification dismissed"}

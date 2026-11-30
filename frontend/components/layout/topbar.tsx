@@ -97,9 +97,38 @@ export function Topbar() {
   const [isNotifOpen, setIsNotifOpen] = useState(false);
   const notifRef = useRef<HTMLDivElement>(null);
 
-  // Profile dropdown state
+  // Profile dropdown & Auth user state
   const [isProfileOpen, setIsProfileOpen] = useState(false);
+  const [isMobileMenuOpen, setIsMobileMenuOpen] = useState(false);
+  const [userName, setUserName] = useState("BullRun Trader");
+  const [userEmail, setUserEmail] = useState("");
+  const [userInitials, setUserInitials] = useState("BR");
+  const [isAdmin, setIsAdmin] = useState(false);
   const profileRef = useRef<HTMLDivElement>(null);
+
+  // Load authenticated user info
+  const loadUser = useCallback(async () => {
+    try {
+      const me = await apiRequest<any>("/api/v1/auth/me");
+      if (me) {
+        const first = me.profile?.first_name?.trim() || "";
+        const last = me.profile?.last_name?.trim() || "";
+        const full = [first, last].filter(Boolean).join(" ") || me.full_name || me.email || "BullRun Trader";
+        setUserName(full);
+        setUserEmail(me.email || "");
+        if (first && last) {
+          setUserInitials((first[0] + last[0]).toUpperCase());
+        } else {
+          const parts = full.trim().split(/\s+/);
+          setUserInitials(parts.length >= 2 ? (parts[0][0] + parts[1][0]).toUpperCase() : full.slice(0, 2).toUpperCase());
+        }
+        const roles: string[] = Array.isArray(me.roles) ? me.roles : [];
+        setIsAdmin(me.role === "ADMIN" || roles.includes("ADMIN"));
+      }
+    } catch {
+      // Unauthenticated or transient failure
+    }
+  }, []);
 
   // Load wallet balance
   const loadWallet = useCallback(async () => {
@@ -126,6 +155,7 @@ export function Topbar() {
   }, []);
 
   useEffect(() => {
+    loadUser();
     loadWallet();
     loadNotifications();
     const interval = setInterval(() => {
@@ -133,17 +163,27 @@ export function Topbar() {
       loadNotifications();
     }, 20000);
     return () => clearInterval(interval);
-  }, [loadWallet, loadNotifications]);
+  }, [loadUser, loadWallet, loadNotifications]);
 
   // Global hotkeys '/' and 'Ctrl+K' / 'Cmd+K' to focus search
   useEffect(() => {
     const handleKeyDown = (e: KeyboardEvent) => {
-      if (
-        (e.key === "/" && document.activeElement !== searchInputRef.current) ||
-        ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "k")
-      ) {
+      const activeEl = document.activeElement as HTMLElement | null;
+      const tag = activeEl?.tagName;
+      const isEditable =
+        tag === "INPUT" ||
+        tag === "TEXTAREA" ||
+        tag === "SELECT" ||
+        Boolean(activeEl?.isContentEditable);
+
+      if ((e.key === "/" && !isEditable) || ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "k")) {
         e.preventDefault();
         searchInputRef.current?.focus();
+      } else if (e.key === "Escape") {
+        setIsPaperModalOpen(false);
+        setIsNotifOpen(false);
+        setIsProfileOpen(false);
+        setIsMobileMenuOpen(false);
       }
     };
     window.addEventListener("keydown", handleKeyDown);
@@ -158,12 +198,15 @@ export function Topbar() {
       return;
     }
 
+    const controller = new AbortController();
     const timer = setTimeout(async () => {
       setIsLoading(true);
       try {
         const data = await apiRequest<SearchResultItem[]>(
-          `/api/v1/market/instruments/search?query=${encodeURIComponent(searchQuery.trim())}&limit=8`
+          `/api/v1/market/instruments/search?query=${encodeURIComponent(searchQuery.trim())}&limit=8`,
+          { signal: controller.signal }
         );
+        if (controller.signal.aborted) return;
         let list = data || [];
 
         // Filter by category if selected
@@ -179,8 +222,11 @@ export function Topbar() {
         if (list.length > 0) {
           try {
             const symbolsParam = list.map((i) => i.symbol).join(",");
-            const quotes = await apiRequest<Record<string, any>>(`/api/v1/market/quotes?symbols=${encodeURIComponent(symbolsParam)}`);
-            if (quotes) {
+            const quotes = await apiRequest<Record<string, any>>(
+              `/api/v1/market/quotes?symbols=${encodeURIComponent(symbolsParam)}`,
+              { signal: controller.signal }
+            );
+            if (!controller.signal.aborted && quotes) {
               list.forEach((item) => {
                 const q = quotes[item.symbol] || quotes[item.instrument_key];
                 if (q && q.ltp) {
@@ -194,17 +240,26 @@ export function Topbar() {
           }
         }
 
-        setResults(list);
-        setIsOpen(true);
-        setSelectedIndex(-1);
-      } catch {
-        setResults([]);
+        if (!controller.signal.aborted) {
+          setResults(list);
+          setIsOpen(true);
+          setSelectedIndex(-1);
+        }
+      } catch (err: any) {
+        if (err?.name !== "AbortError") {
+          setResults([]);
+        }
       } finally {
-        setIsLoading(false);
+        if (!controller.signal.aborted) {
+          setIsLoading(false);
+        }
       }
     }, 250);
 
-    return () => clearTimeout(timer);
+    return () => {
+      controller.abort();
+      clearTimeout(timer);
+    };
   }, [searchQuery, searchCategory]);
 
   // Click outside listener for dropdowns
@@ -266,6 +321,8 @@ export function Topbar() {
   };
 
   const handleMarkOneRead = async (id: string) => {
+    const target = notifications.find((n) => n.id === id);
+    if (!target || target.is_read) return;
     try {
       await apiRequest(`/api/v1/notifications/${id}/read`, { method: "PATCH" });
       setNotifications((prev) =>
@@ -277,8 +334,13 @@ export function Topbar() {
     }
   };
 
-  const handleLogout = () => {
+  const handleLogout = async () => {
     if (typeof window !== "undefined") {
+      try {
+        await apiRequest("/api/v1/auth/logout", { method: "POST" });
+      } catch {
+        // Proceed with local session termination even if server logout fails
+      }
       clearAuthTokens();
       clearPositionsCache();
       router.push("/login");
@@ -304,8 +366,19 @@ export function Topbar() {
     <>
       <header className="fixed top-0 left-0 right-0 h-16 bg-surface-container-lowest/90 backdrop-blur-xl shadow-[0_1px_8px_rgba(0,0,0,0.04)] z-50 flex items-center justify-between px-space-md lg:px-space-xl border-b border-outline-variant/30 select-none">
         {/* 1. Left: Brand Logo & Navigation */}
-        <div className="flex items-center gap-space-lg">
-          <Link href="/dashboard" className="flex items-center gap-space-sm group">
+        <div className="flex items-center gap-3 lg:gap-space-lg">
+          <button
+            type="button"
+            onClick={() => setIsMobileMenuOpen((prev) => !prev)}
+            className="xl:hidden p-2 rounded-lg text-on-surface-variant hover:text-on-surface hover:bg-surface-container transition-colors"
+            aria-label="Toggle navigation menu"
+            aria-expanded={isMobileMenuOpen}
+          >
+            <span className="material-symbols-outlined text-[20px]">
+              {isMobileMenuOpen ? "close" : "menu"}
+            </span>
+          </button>
+          <Link href="/dashboard" className="flex items-center gap-space-sm group shrink-0">
             <img
               alt="BullRun Logo"
               className="h-8 w-auto object-contain"
@@ -319,7 +392,7 @@ export function Topbar() {
               <Link
                 key={tab.name}
                 href={tab.href}
-                className={`px-space-md py-space-xs transition-colors rounded-lg text-body-md ${
+                className={`px-space-md py-space-xs transition-colors rounded-lg text-body-md whitespace-nowrap ${
                   tab.isActive
                     ? "bg-primary-container text-on-primary-container font-medium"
                     : "text-on-surface-variant hover:text-on-surface hover:bg-surface-container"
@@ -352,6 +425,8 @@ export function Topbar() {
             />
             {searchQuery ? (
               <button
+                type="button"
+                aria-label="Clear search"
                 onClick={() => {
                   setSearchQuery("");
                   setResults([]);
@@ -377,6 +452,7 @@ export function Topbar() {
               <div className="flex items-center gap-1 p-2 bg-[#F8FAFC] border-b border-[#E5E7EB] overflow-x-auto text-[11px]">
                 {(["ALL", "STOCKS", "INDICES", "ETFS"] as const).map((cat) => (
                   <button
+                    type="button"
                     key={cat}
                     onClick={() => setSearchCategory(cat)}
                     className={`px-2.5 py-1 rounded-[6px] font-medium transition-colors ${
@@ -471,6 +547,7 @@ export function Topbar() {
 
           {/* Paper Trade Badge */}
           <button
+            type="button"
             onClick={() => setIsPaperModalOpen(true)}
             className="hidden lg:flex items-center gap-space-xs px-space-sm py-space-xs bg-secondary-container text-on-secondary-container rounded-lg text-label-sm font-medium hover:opacity-90 transition-opacity"
             title={`Virtual Margin Available: ${formatINR(wallet ? Number(wallet.available_balance) : 100000)}`}
@@ -481,6 +558,7 @@ export function Topbar() {
           {/* Notifications Button */}
           <div className="relative" ref={notifRef}>
             <button
+              type="button"
               onClick={() => setIsNotifOpen(!isNotifOpen)}
               className="relative p-space-xs rounded-full hover:bg-surface-container text-on-surface-variant hover:text-on-surface transition-colors flex items-center justify-center"
               aria-label="Notifications"
@@ -502,6 +580,7 @@ export function Topbar() {
                   </div>
                   {unreadCount > 0 && (
                     <button
+                      type="button"
                       onClick={handleMarkAllRead}
                       className="text-[11px] text-primary hover:underline font-medium"
                     >
@@ -571,21 +650,25 @@ export function Topbar() {
 
           {/* Profile Dropdown */}
           <div className="relative" ref={profileRef}>
-            <div
+            <button
+              type="button"
               onClick={() => setIsProfileOpen(!isProfileOpen)}
+              aria-label="Account menu"
               className="flex items-center gap-1.5 pl-space-sm border-l border-outline-variant/30 cursor-pointer"
             >
               <div className="w-8 h-8 rounded-full bg-primary flex items-center justify-center text-on-primary font-semibold text-xs shadow-sm">
-                BR
+                {userInitials}
               </div>
               <ChevronDown className="w-3.5 h-3.5 text-on-surface-variant" />
-            </div>
+            </button>
 
             {isProfileOpen && (
               <div className="absolute right-0 mt-2 w-56 bg-surface-container-lowest border border-outline-variant/40 rounded-xl shadow-lg z-50 py-1 text-xs">
                 <div className="px-3.5 py-2.5 border-b border-outline-variant/30">
-                  <p className="font-semibold text-on-surface">BullRun Trader</p>
-                  <p className="text-[11px] text-outline font-mono">Paper Account Active</p>
+                  <p className="font-semibold text-on-surface truncate">{userName}</p>
+                  <p className="text-[11px] text-outline font-mono truncate">
+                    {userEmail || "Paper Account Active"}
+                  </p>
                 </div>
 
                 <Link
@@ -642,18 +725,21 @@ export function Topbar() {
                   <span>Security &amp; MPIN</span>
                 </Link>
 
-                <Link
-                  href="/admin"
-                  onClick={() => setIsProfileOpen(false)}
-                  className="flex items-center gap-2 px-3.5 py-2 text-on-surface-variant hover:text-on-surface hover:bg-surface-container"
-                >
-                  <span className="material-symbols-outlined text-[16px]">admin_panel_settings</span>
-                  <span>Admin Dashboard</span>
-                </Link>
+                {isAdmin && (
+                  <Link
+                    href="/admin"
+                    onClick={() => setIsProfileOpen(false)}
+                    className="flex items-center gap-2 px-3.5 py-2 text-on-surface-variant hover:text-on-surface hover:bg-surface-container"
+                  >
+                    <span className="material-symbols-outlined text-[16px]">admin_panel_settings</span>
+                    <span>Admin Dashboard</span>
+                  </Link>
+                )}
 
                 <div className="border-t border-outline-variant/30 my-1" />
 
                 <button
+                  type="button"
                   onClick={handleLogout}
                   className="flex items-center gap-2 w-full px-3.5 py-2 text-error hover:bg-error-container/20 text-left font-medium"
                 >
@@ -665,6 +751,26 @@ export function Topbar() {
           </div>
         </div>
       </header>
+
+      {/* Tablet / Compact Screen Navigation Drawer */}
+      {isMobileMenuOpen && (
+        <div className="xl:hidden fixed top-16 left-0 right-0 z-40 bg-surface-container-lowest/95 backdrop-blur-xl border-b border-outline-variant/30 shadow-lg px-4 py-3 grid grid-cols-2 sm:grid-cols-3 gap-2">
+          {navTabs.map((tab) => (
+            <Link
+              key={tab.name}
+              href={tab.href}
+              onClick={() => setIsMobileMenuOpen(false)}
+              className={`px-3 py-2 rounded-lg text-xs font-medium transition-colors ${
+                tab.isActive
+                  ? "bg-primary-container text-on-primary-container font-semibold"
+                  : "text-on-surface-variant hover:text-on-surface hover:bg-surface-container"
+              }`}
+            >
+              {tab.name}
+            </Link>
+          ))}
+        </div>
+      )}
 
       {/* Paper Trading Information Modal */}
       {isPaperModalOpen && (
@@ -681,6 +787,8 @@ export function Topbar() {
                 </div>
               </div>
               <button
+                type="button"
+                aria-label="Close paper trading modal"
                 onClick={() => setIsPaperModalOpen(false)}
                 className="text-[#9CA3AF] hover:text-[#111827]"
               >
@@ -714,6 +822,7 @@ export function Topbar() {
             </p>
 
             <button
+              type="button"
               onClick={() => setIsPaperModalOpen(false)}
               className="w-full py-2 rounded-[8px] bg-[#F97316] text-white font-medium text-xs hover:bg-[#EA580C] transition-colors"
             >

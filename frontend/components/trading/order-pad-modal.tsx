@@ -1,6 +1,6 @@
 "use client";
 
-import React, { useState, useEffect, useMemo, useCallback } from "react";
+import React, { useState, useEffect, useMemo, useCallback, useRef } from "react";
 import { Modal } from "@/components/ui/modal";
 import { normalizeStockSymbol } from "@/lib/utils";
 import { apiRequest } from "@/lib/api-client";
@@ -26,6 +26,8 @@ export interface OrderPadProps {
   companyName?: string;
   defaultSide?: "BUY" | "SELL";
   initialSide?: "BUY" | "SELL" | string;
+  initialQuantity?: number;
+  defaultOrderType?: "MARKET" | "LIMIT";
   onOrderPlaced?: () => void | Promise<void>;
   onOrderSuccess?: () => void | Promise<void>;
   embedded?: boolean;
@@ -39,6 +41,8 @@ export function OrderPad({
   companyName,
   defaultSide,
   initialSide,
+  initialQuantity,
+  defaultOrderType,
   onOrderPlaced,
   onOrderSuccess,
   embedded = false,
@@ -48,8 +52,8 @@ export function OrderPad({
   const resolvedSide: "BUY" | "SELL" =
     (defaultSide || initialSide)?.toUpperCase() === "SELL" ? "SELL" : "BUY";
   const [side, setSide] = useState<"BUY" | "SELL">(resolvedSide);
-  const [orderType, setOrderType] = useState<"MARKET" | "LIMIT">("MARKET");
-  const [quantity, setQuantity] = useState<number>(1);
+  const [orderType, setOrderType] = useState<"MARKET" | "LIMIT">(defaultOrderType || "MARKET");
+  const [quantity, setQuantity] = useState<number>(Math.max(1, initialQuantity || 1));
   const [price, setPrice] = useState<string>("");
   const [ltp, setLtp] = useState<number | null>(null);
   const [availableBalance, setAvailableBalance] = useState<number>(100000);
@@ -58,6 +62,20 @@ export function OrderPad({
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [confirmedOrder, setConfirmedOrder] = useState<any | null>(null);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
+  const orderTypeRef = useRef(orderType);
+  orderTypeRef.current = orderType;
+
+  // Reset form state when target symbol or initial props change
+  useEffect(() => {
+    setConfirmedOrder(null);
+    setErrorMessage(null);
+    setLtp(null);
+    setPrice("");
+    setQuantity(Math.max(1, initialQuantity || 1));
+    if (defaultOrderType) {
+      setOrderType(defaultOrderType);
+    }
+  }, [cleanSymbol, initialQuantity, defaultOrderType]);
 
   // Sync defaultSide / initialSide
   useEffect(() => {
@@ -79,22 +97,25 @@ export function OrderPad({
     }
   }, []);
 
-  // Fetch initial quote
+  // Fetch initial quote without re-running on limit price typing
   const fetchQuote = useCallback(async () => {
     if (!cleanSymbol) return;
     try {
       const quote = await apiRequest(`/api/v1/market/quote/${encodeURIComponent(cleanSymbol)}`);
-      if (quote && quote.ltp) {
+      if (quote && Number(quote.ltp) > 0) {
         const val = Number(quote.ltp);
         setLtp(val);
-        if (!price || orderType === "MARKET") {
-          setPrice(val.toFixed(2));
-        }
+        setPrice((prev) => {
+          if (orderTypeRef.current === "MARKET" || !prev) {
+            return val.toFixed(2);
+          }
+          return prev;
+        });
       }
     } catch {
       // Leave previous or null
     }
-  }, [cleanSymbol, orderType, price]);
+  }, [cleanSymbol]);
 
   useEffect(() => {
     loadWallet();
@@ -104,9 +125,9 @@ export function OrderPad({
   // Subscribe to live websocket updates
   useMarketWebSocket(cleanSymbol, (update: WsPriceUpdate) => {
     const val = typeof update.ltp === "string" ? parseFloat(update.ltp) : update.ltp;
-    if (val && !isNaN(val)) {
+    if (val && !isNaN(val) && val > 0) {
       setLtp(val);
-      if (orderType === "MARKET") {
+      if (orderTypeRef.current === "MARKET") {
         setPrice(val.toFixed(2));
       }
     }
@@ -129,12 +150,12 @@ export function OrderPad({
       };
     }
 
-    const brokerage = Math.min(20, turnover * 0.0005);
+    const brokerage = Math.min(20, turnover * 0.0003); // 0.03% capped at ₹20 matching backend
     const stt = turnover * 0.001; // Delivery 0.1%
     const turnoverCharges = turnover * 0.0000345; // NSE 0.00345%
     const stampDuty = side === "BUY" ? turnover * 0.00015 : 0; // 0.015% on BUY
     const sebiCharges = turnover * 0.000001; // ₹10 per crore
-    const gst = (brokerage + turnoverCharges) * 0.18; // 18% on brokerage + turnover
+    const gst = (brokerage + turnoverCharges + sebiCharges) * 0.18; // 18% matching backend
     const totalCharges = brokerage + stt + turnoverCharges + stampDuty + sebiCharges + gst;
 
     return {
@@ -160,9 +181,16 @@ export function OrderPad({
     setErrorMessage(null);
     setConfirmedOrder(null);
 
-    // Honest check: If market price is unavailable for market order
+    // Honest check: If market price is unavailable or invalid limit price
     if (orderType === "MARKET" && (!effectivePrice || effectivePrice <= 0)) {
       setErrorMessage("Live market price unavailable. Please try again.");
+      setIsSubmitting(false);
+      return;
+    }
+
+    const parsedLimitPrice = parseFloat(price);
+    if (orderType === "LIMIT" && (!Number.isFinite(parsedLimitPrice) || parsedLimitPrice <= 0)) {
+      setErrorMessage("Please enter a valid positive limit price.");
       setIsSubmitting(false);
       return;
     }
@@ -181,12 +209,12 @@ export function OrderPad({
       };
 
       if (orderType === "LIMIT") {
-        payload.price = parseFloat(price);
+        payload.price = parsedLimitPrice;
       }
 
       const res = await apiRequest("/api/v1/orders", {
         method: "POST",
-        body: JSON.stringify(payload),
+        body: payload,
       });
 
       setConfirmedOrder(res);
@@ -246,9 +274,12 @@ export function OrderPad({
           </div>
 
           <div>
-            <h4 className="font-semibold text-base text-[#111827]">Order Executed</h4>
+            <h4 className="font-semibold text-base text-[#111827]">
+              {confirmedOrder.status === "OPEN" ? "Limit Order Placed" : "Order Executed"}
+            </h4>
             <p className="text-xs text-[#6B7280] mt-0.5">
-              Simulated {confirmedOrder.side} executed via Paper Engine
+              Simulated {confirmedOrder.side}{" "}
+              {confirmedOrder.status === "OPEN" ? "queued as OPEN limit order" : "executed via Paper Engine"}
             </p>
           </div>
 
@@ -262,9 +293,13 @@ export function OrderPad({
               <span className="font-semibold text-[#111827]">{confirmedOrder.side} × {confirmedOrder.quantity}</span>
             </div>
             <div className="flex justify-between">
-              <span className="text-[#6B7280]">Executed Price:</span>
+              <span className="text-[#6B7280]">
+                {confirmedOrder.status === "OPEN" ? "Limit Price:" : "Executed Price:"}
+              </span>
               <span className="font-semibold text-[#111827]">
-                {formatStockPrice(confirmedOrder.average_execution_price || effectivePrice)}
+                {formatStockPrice(
+                  confirmedOrder.average_execution_price || confirmedOrder.price || effectivePrice
+                )}
               </span>
             </div>
             <div className="flex justify-between">
@@ -279,6 +314,7 @@ export function OrderPad({
 
           <div className="flex gap-2">
             <button
+              type="button"
               onClick={() => {
                 setConfirmedOrder(null);
                 if (onClose) onClose();
@@ -288,6 +324,7 @@ export function OrderPad({
               Done
             </button>
             <button
+              type="button"
               onClick={() => setConfirmedOrder(null)}
               className="py-2.5 px-3 rounded-[8px] border border-[#E5E7EB] text-xs font-semibold text-[#4B5563] hover:bg-[#F8FAFC]"
             >
@@ -412,8 +449,10 @@ export function OrderPad({
               <input
                 type="number"
                 step="0.05"
+                min="0.05"
                 disabled={orderType === "MARKET"}
-                value={orderType === "MARKET" ? (ltp ? ltp.toFixed(2) : "Fetching...") : price}
+                placeholder={orderType === "MARKET" && !ltp ? "Fetching..." : "0.00"}
+                value={orderType === "MARKET" ? (ltp ? ltp.toFixed(2) : "") : price}
                 onChange={(e) => setPrice(e.target.value)}
                 className={`w-full pl-7 pr-3 py-2 border rounded-[8px] font-semibold text-sm text-[#111827] tabular-nums focus:outline-none transition-all ${
                   orderType === "MARKET"
@@ -470,8 +509,18 @@ export function OrderPad({
                   <span>Exchange Turnover (0.00345%):</span>
                   <span className="financial-num font-medium">{formatINR(chargesBreakdown.turnoverCharges)}</span>
                 </div>
+                {chargesBreakdown.stampDuty > 0 && (
+                  <div className="flex justify-between">
+                    <span>Stamp Duty (0.015% BUY):</span>
+                    <span className="financial-num font-medium">{formatINR(chargesBreakdown.stampDuty)}</span>
+                  </div>
+                )}
                 <div className="flex justify-between">
-                  <span>GST (18% on Brokerage+Turnover):</span>
+                  <span>SEBI Turnover Charges:</span>
+                  <span className="financial-num font-medium">{formatINR(chargesBreakdown.sebiCharges)}</span>
+                </div>
+                <div className="flex justify-between">
+                  <span>GST (18% on Brokerage+Turnover+SEBI):</span>
                   <span className="financial-num font-medium">{formatINR(chargesBreakdown.gst)}</span>
                 </div>
               </div>
@@ -526,7 +575,7 @@ export function OrderPadModal({
     <Modal
       isOpen={isOpen}
       onClose={onClose}
-      title={`${props.defaultSide || "BUY"} Order Pad`}
+      title={`${((props.defaultSide || props.initialSide || "BUY") as string).toUpperCase()} Order Pad`}
       description="Simulated virtual execution"
       className="max-w-sm bg-white text-[#111827] border border-[#E5E7EB] shadow-dropdown"
     >

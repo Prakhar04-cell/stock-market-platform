@@ -1,7 +1,7 @@
 from datetime import datetime
 from decimal import Decimal
 from typing import List, Optional
-from pydantic import BaseModel, ConfigDict
+from pydantic import BaseModel, ConfigDict, Field
 
 
 class LedgerEntryResponse(BaseModel):
@@ -34,3 +34,7 @@ class WalletResponse(BaseModel):
 class WalletSummaryResponse(BaseModel):
     wallet: WalletResponse
     recent_ledger: List[LedgerEntryResponse] = []
+
+
+class AddFundsRequest(BaseModel):
+    amount: Decimal = Field(..., gt=0, le=Decimal("10000000"))

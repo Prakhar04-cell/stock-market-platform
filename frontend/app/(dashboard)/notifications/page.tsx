@@ -27,28 +27,66 @@ export default function NotificationsPage() {
 
   const [notifications, setNotifications] = useState<NotificationItem[]>([]);
   const [isLoading, setIsLoading] = useState(true);
+  const [prefState, setPrefState] = useState({
+    price_triggers: true,
+    order_execution: true,
+    daily_digest: true,
+  });
+  const [isSavingPrefs, setIsSavingPrefs] = useState(false);
+  const [notifFeedback, setNotifFeedback] = useState<string | null>(null);
 
   // Load from backend
   useEffect(() => {
     (async () => {
       setIsLoading(true);
       try {
-        const res = await apiRequest<any[]>("/api/v1/notifications");
-        if (res && res.length > 0) {
-          const mapped: NotificationItem[] = res.map((n) => ({
-            id: n.id || `n-${Math.random()}`,
-            category: n.category || "order",
-            title: n.title,
-            symbol: n.symbol,
-            timeAgo: n.time_ago || "Recently",
-            description: n.message || n.description,
-            isRead: Boolean(n.is_read),
-            linkHref: n.link_href || "/dashboard",
-            linkText: n.link_text || "View",
-          }));
+        const [res, meRes] = await Promise.allSettled([
+          apiRequest<{ notifications?: any[] } | any[]>("/api/v1/notifications"),
+          apiRequest<{ profile?: { notification_preferences?: Record<string, boolean> } }>("/api/v1/auth/me"),
+        ]);
+
+        if (res.status === "fulfilled" && res.value) {
+          const list = Array.isArray(res.value) ? res.value : res.value.notifications || [];
+          const mapped: NotificationItem[] = list.map((n: any) => {
+            const titleUpper = String(n.title || "").toUpperCase();
+            const inferredCategory: NotificationItem["category"] = n.category
+              ? n.category
+              : titleUpper.includes("PRICE") || titleUpper.includes("ALERT")
+              ? "price"
+              : titleUpper.includes("ORDER")
+              ? "order"
+              : titleUpper.includes("TRADE") || titleUpper.includes("EXECUTED") || n.notification_type === "SUCCESS"
+              ? "trade"
+              : titleUpper.includes("PORTFOLIO")
+              ? "portfolio"
+              : "system";
+            const createdLabel = n.created_at
+              ? new Date(n.created_at).toLocaleString("en-IN", { dateStyle: "medium", timeStyle: "short" })
+              : n.time_ago || "Recently";
+            return {
+              id: n.id,
+              category: inferredCategory,
+              title: n.title,
+              symbol: n.symbol,
+              timeAgo: createdLabel,
+              description: n.message || n.description || "",
+              isRead: Boolean(n.is_read),
+              linkHref: n.link_href || (inferredCategory === "order" || inferredCategory === "trade" ? "/orders" : "/dashboard"),
+              linkText: n.link_text || (inferredCategory === "order" || inferredCategory === "trade" ? "View Order Book" : "Open Dashboard"),
+            };
+          });
           setNotifications(mapped);
         } else {
           setNotifications([]);
+        }
+
+        if (meRes.status === "fulfilled" && meRes.value?.profile?.notification_preferences) {
+          const np = meRes.value.profile.notification_preferences;
+          setPrefState({
+            price_triggers: np.price_triggers ?? true,
+            order_execution: np.order_execution ?? true,
+            daily_digest: np.daily_digest ?? true,
+          });
         }
       } catch {
         setNotifications([]);
@@ -62,14 +100,53 @@ export default function NotificationsPage() {
     return notifications.filter((n) => !n.isRead).length;
   }, [notifications]);
 
-  // Mark all as read
-  const markAllRead = () => {
-    setNotifications((prev) => prev.map((n) => ({ ...n, isRead: true })));
+  // Mark single notification read
+  const markOneRead = async (id: string) => {
+    const target = notifications.find((n) => n.id === id);
+    if (!target || target.isRead) return;
+    try {
+      await apiRequest(`/api/v1/notifications/${id}/read`, { method: "PATCH" });
+      setNotifications((prev) => prev.map((n) => (n.id === id ? { ...n, isRead: true } : n)));
+    } catch {
+      // Preserve current state on failure
+    }
   };
 
-  // Dismiss item
-  const dismissItem = (id: string) => {
-    setNotifications((prev) => prev.filter((n) => n.id !== id));
+  // Mark all as read
+  const markAllRead = async () => {
+    try {
+      await apiRequest("/api/v1/notifications/mark-all-read", { method: "POST" });
+      setNotifications((prev) => prev.map((n) => ({ ...n, isRead: true })));
+    } catch (err: any) {
+      setNotifFeedback(err?.message || "Failed to mark all notifications as read.");
+    }
+  };
+
+  // Dismiss item permanently
+  const dismissItem = async (id: string) => {
+    try {
+      await apiRequest(`/api/v1/notifications/${id}`, { method: "DELETE" });
+      setNotifications((prev) => prev.filter((n) => n.id !== id));
+    } catch (err: any) {
+      setNotifFeedback(err?.message || "Failed to delete notification.");
+    }
+  };
+
+  const handleSavePrefs = async () => {
+    setIsSavingPrefs(true);
+    setNotifFeedback(null);
+    try {
+      await apiRequest("/api/v1/auth/me", {
+        method: "PUT",
+        body: { notification_preferences: prefState },
+      });
+      setNotifFeedback("Notification preferences saved.");
+      setPreferencesOpen(false);
+    } catch (err: any) {
+      setNotifFeedback(err?.message || "Failed to save notification preferences.");
+    } finally {
+      setIsSavingPrefs(false);
+    }
   };
 
   // Filtered items
@@ -115,6 +192,14 @@ export default function NotificationsPage() {
       {/* Main Content Area */}
       <div className="max-w-7xl w-full mx-auto px-space-lg lg:px-space-xl pt-space-xl flex flex-col gap-space-xl">
         {/* Overview Stats (4 Bento Cards) */}
+        {notifFeedback && (
+          <div className="px-4 py-2.5 rounded-xl bg-surface-container-low border border-outline-variant/30 text-xs font-medium text-on-surface flex items-center justify-between">
+            <span>{notifFeedback}</span>
+            <button type="button" onClick={() => setNotifFeedback(null)} className="underline ml-3 text-primary">
+              Dismiss
+            </button>
+          </div>
+        )}
         <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-space-md">
           <div className="bg-surface-container-lowest p-space-lg rounded-xl shadow-sm flex flex-col justify-between gap-space-md relative overflow-hidden border border-outline-variant/20">
             <div className="flex items-center justify-between">
@@ -127,39 +212,41 @@ export default function NotificationsPage() {
             </div>
             <div className="flex items-baseline gap-space-sm">
               <span className="text-headline-md text-on-surface font-semibold">{notifications.length} Total</span>
-              <span className="text-body-sm text-tertiary font-medium flex items-center">
-                <span className="material-symbols-outlined text-[14px]">arrow_upward</span> +2 today
-              </span>
+              <span className="text-body-sm text-outline font-medium">Synced</span>
             </div>
           </div>
 
           <div className="bg-surface-container-lowest p-space-lg rounded-xl shadow-sm flex flex-col justify-between gap-space-md relative overflow-hidden border border-outline-variant/20">
             <div className="flex items-center justify-between">
               <span className="text-body-sm text-outline font-medium uppercase tracking-wider">
-                Active Price Triggers
+                Price Alerts
               </span>
               <span className="w-8 h-8 rounded-full bg-secondary-container text-on-secondary-container flex items-center justify-center text-label-md font-semibold">
-                8
+                {notifications.filter((n) => n.category === "price").length}
               </span>
             </div>
             <div className="flex items-baseline gap-space-sm">
-              <span className="text-headline-md text-on-surface font-semibold">3 Near Target</span>
-              <span className="text-body-sm text-on-surface-variant">Monitoring 24/7</span>
+              <span className="text-headline-md text-on-surface font-semibold">
+                {prefState.price_triggers ? "Active" : "Paused"}
+              </span>
+              <span className="text-body-sm text-on-surface-variant">Real-time watch</span>
             </div>
           </div>
 
           <div className="bg-surface-container-lowest p-space-lg rounded-xl shadow-sm flex flex-col justify-between gap-space-md relative overflow-hidden border border-outline-variant/20">
             <div className="flex items-center justify-between">
               <span className="text-body-sm text-outline font-medium uppercase tracking-wider">
-                Trade Executions
+                Trade &amp; Order Alerts
               </span>
               <span className="w-8 h-8 rounded-full bg-primary/10 text-primary flex items-center justify-center text-label-md font-semibold">
-                18
+                {notifications.filter((n) => n.category === "order" || n.category === "trade").length}
               </span>
             </div>
             <div className="flex items-baseline gap-space-sm">
-              <span className="text-headline-md text-on-surface font-semibold">100% Filled</span>
-              <span className="text-body-sm text-tertiary font-medium">Zero Slippage</span>
+              <span className="text-headline-md text-on-surface font-semibold">
+                {prefState.order_execution ? "Enabled" : "Muted"}
+              </span>
+              <span className="text-body-sm text-tertiary font-medium">Paper Engine</span>
             </div>
           </div>
 
@@ -276,13 +363,26 @@ export default function NotificationsPage() {
                     {n.linkHref && (
                       <Link
                         href={n.linkHref}
+                        onClick={() => {
+                          if (isUnread) markOneRead(n.id);
+                        }}
                         className="text-label-md text-primary font-medium hover:underline flex items-center gap-1"
                       >
                         <span>{n.linkText || "View Details"}</span>
                         <span className="material-symbols-outlined text-[16px]">arrow_forward</span>
                       </Link>
                     )}
+                    {isUnread && (
+                      <button
+                        type="button"
+                        onClick={() => markOneRead(n.id)}
+                        className="text-label-md text-secondary font-medium hover:underline transition-colors"
+                      >
+                        Mark as read
+                      </button>
+                    )}
                     <button
+                      type="button"
                       onClick={() => dismissItem(n.id)}
                       className="text-label-md text-outline hover:text-on-surface transition-colors"
                     >
@@ -303,6 +403,8 @@ export default function NotificationsPage() {
             <div className="flex items-center justify-between">
               <h3 className="font-headline-md text-on-surface font-semibold">Notification Preferences</h3>
               <button
+                type="button"
+                aria-label="Close preferences modal"
                 onClick={() => setPreferencesOpen(false)}
                 className="p-1 rounded-full hover:bg-surface-container text-outline hover:text-on-surface"
               >
@@ -318,29 +420,59 @@ export default function NotificationsPage() {
                   <span className="font-medium text-on-surface block">Price Triggers</span>
                   <span className="text-body-sm text-outline">Real-time alerts when targets are crossed</span>
                 </div>
-                <input type="checkbox" defaultChecked className="w-4 h-4 text-primary rounded" />
+                <input
+                  type="checkbox"
+                  checked={prefState.price_triggers}
+                  onChange={(e) =>
+                    setPrefState((prev) => ({ ...prev, price_triggers: e.target.checked }))
+                  }
+                  className="w-4 h-4 text-primary rounded"
+                />
               </label>
               <label className="flex items-center justify-between cursor-pointer">
                 <div>
                   <span className="font-medium text-on-surface block">Order Executions</span>
                   <span className="text-body-sm text-outline">Fill and cancellation confirmations</span>
                 </div>
-                <input type="checkbox" defaultChecked className="w-4 h-4 text-primary rounded" />
+                <input
+                  type="checkbox"
+                  checked={prefState.order_execution}
+                  onChange={(e) =>
+                    setPrefState((prev) => ({ ...prev, order_execution: e.target.checked }))
+                  }
+                  className="w-4 h-4 text-primary rounded"
+                />
               </label>
               <label className="flex items-center justify-between cursor-pointer">
                 <div>
                   <span className="font-medium text-on-surface block">Daily P&amp;L Digest</span>
                   <span className="text-body-sm text-outline">End of day market wrap email</span>
                 </div>
-                <input type="checkbox" defaultChecked className="w-4 h-4 text-primary rounded" />
+                <input
+                  type="checkbox"
+                  checked={prefState.daily_digest}
+                  onChange={(e) =>
+                    setPrefState((prev) => ({ ...prev, daily_digest: e.target.checked }))
+                  }
+                  className="w-4 h-4 text-primary rounded"
+                />
               </label>
             </div>
             <div className="flex justify-end gap-space-sm mt-space-md">
               <button
+                type="button"
                 onClick={() => setPreferencesOpen(false)}
-                className="px-space-md py-space-sm bg-primary text-on-primary rounded-lg font-label-md font-semibold hover:bg-primary/90 transition-colors shadow-sm"
+                className="px-space-md py-space-sm rounded-lg font-label-md font-medium text-on-surface hover:bg-surface-container transition-colors"
               >
-                Save Preferences
+                Cancel
+              </button>
+              <button
+                type="button"
+                disabled={isSavingPrefs}
+                onClick={handleSavePrefs}
+                className="px-space-md py-space-sm bg-primary text-on-primary rounded-lg font-label-md font-semibold hover:bg-primary/90 transition-colors shadow-sm disabled:opacity-60"
+              >
+                {isSavingPrefs ? "Saving..." : "Save Preferences"}
               </button>
             </div>
           </div>

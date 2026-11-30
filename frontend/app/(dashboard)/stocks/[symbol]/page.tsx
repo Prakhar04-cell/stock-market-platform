@@ -46,6 +46,8 @@ export default function StockDetailPage() {
   const [isLoading, setIsLoading] = useState(true);
   const [inWatchlist, setInWatchlist] = useState(false);
   const [watchlistLoading, setWatchlistLoading] = useState(false);
+  const [watchlistMsg, setWatchlistMsg] = useState<string | null>(null);
+  const [shareCopied, setShareCopied] = useState(false);
   const [timeframe, setTimeframe] = useState<"1D" | "1W" | "1M" | "3M" | "6M" | "1Y" | "5Y" | "ALL">("1D");
   const [chartType, setChartType] = useState<"candle" | "area">("candle");
 
@@ -56,25 +58,29 @@ export default function StockDetailPage() {
   // Load stock profile & quote
   const loadStockAndQuote = useCallback(async () => {
     setIsLoading(true);
+    let resolvedName = `${symbol} Equities`;
     try {
       // 1. Fetch Stock profile from DB
       try {
         const stockData = await apiRequest(`/api/v1/stocks/${encodeURIComponent(symbol)}`);
         setStock(stockData);
+        if (stockData?.name) resolvedName = stockData.name;
       } catch {
+        const fallbackName =
+          symbol === "RELIANCE"
+            ? "Reliance Industries Ltd"
+            : symbol === "TCS"
+            ? "Tata Consultancy Services Ltd"
+            : symbol === "HDFCBANK"
+            ? "HDFC Bank Ltd"
+            : symbol === "INFY"
+            ? "Infosys Ltd"
+            : `${symbol} Equities Ltd`;
+        resolvedName = fallbackName;
         setStock({
           id: symbol,
           symbol: symbol,
-          name:
-            symbol === "RELIANCE"
-              ? "Reliance Industries Ltd"
-              : symbol === "TCS"
-              ? "Tata Consultancy Services Ltd"
-              : symbol === "HDFCBANK"
-              ? "HDFC Bank Ltd"
-              : symbol === "INFY"
-              ? "Infosys Ltd"
-              : `${symbol} Equities Ltd`,
+          name: fallbackName,
           exchange_code: "NSE",
           sector: "Equity",
         });
@@ -110,13 +116,13 @@ export default function StockDetailPage() {
       // 4. Save to Recently Viewed
       addRecentlyViewed({
         symbol: symbol,
-        name: stock?.name || `${symbol} Equities`,
+        name: resolvedName,
         exchange: "NSE",
       });
     } finally {
       setIsLoading(false);
     }
-  }, [symbol, stock?.name]);
+  }, [symbol]);
 
   useEffect(() => {
     loadStockAndQuote();
@@ -150,33 +156,52 @@ export default function StockDetailPage() {
   // Watchlist toggle handler
   const toggleWatchlist = async () => {
     setWatchlistLoading(true);
+    setWatchlistMsg(null);
     try {
-      const watchlists = await apiRequest<any[]>("/api/v1/watchlists");
-      if (watchlists && watchlists.length > 0) {
-        const defaultWl = watchlists[0];
+      let watchlists = await apiRequest<any[]>("/api/v1/watchlists");
+      if (!watchlists || watchlists.length === 0) {
         if (inWatchlist) {
-          const item = defaultWl.items?.find(
+          setInWatchlist(false);
+          return;
+        }
+        const created = await apiRequest<any>("/api/v1/watchlists", {
+          method: "POST",
+          body: { name: "My Watchlist" },
+        });
+        watchlists = created ? [created] : [];
+      }
+
+      const targetWl = watchlists[0];
+      if (!targetWl?.id) {
+        throw new Error("Unable to resolve default watchlist.");
+      }
+
+      if (inWatchlist) {
+        let removed = false;
+        for (const wl of watchlists) {
+          const item = wl.items?.find(
             (i: any) =>
               i.symbol?.toUpperCase() === symbol.toUpperCase() ||
               i.stock?.symbol?.toUpperCase() === symbol.toUpperCase()
           );
-          if (item?.id) {
-            await apiRequest(`/api/v1/watchlists/${defaultWl.id}/items/${item.id}`, {
-              method: "DELETE",
-            });
-            setInWatchlist(false);
+          if (item) {
+            await apiRequest(
+              `/api/v1/watchlists/${wl.id}/items/${encodeURIComponent(item.stock_id || item.id)}`,
+              { method: "DELETE" }
+            );
+            removed = true;
           }
-        } else {
-          await apiRequest(`/api/v1/watchlists/${defaultWl.id}/items`, {
-            method: "POST",
-            body: { symbol: symbol },
-          });
-          setInWatchlist(true);
         }
+        setInWatchlist(!removed);
+      } else {
+        await apiRequest(`/api/v1/watchlists/${targetWl.id}/items`, {
+          method: "POST",
+          body: { stock_id: stock?.id || symbol },
+        });
+        setInWatchlist(true);
       }
-    } catch {
-      // Toggle locally for optimistic UI
-      setInWatchlist(!inWatchlist);
+    } catch (err: any) {
+      setWatchlistMsg(err?.message || "Sign in to save stocks to your watchlist.");
     } finally {
       setWatchlistLoading(false);
     }
@@ -233,61 +258,77 @@ export default function StockDetailPage() {
         </div>
 
         {/* Action Buttons */}
-        <div className="flex items-center gap-space-sm flex-wrap">
-          <button
-            onClick={toggleWatchlist}
-            disabled={watchlistLoading}
-            className={`px-space-md py-space-sm rounded-lg text-label-md transition-colors flex items-center gap-space-xs ${
-              inWatchlist
-                ? "bg-primary text-on-primary"
-                : "bg-surface-container hover:bg-surface-container-high text-on-surface"
-            }`}
-          >
-            <span className="material-symbols-outlined text-[18px]">
-              {inWatchlist ? "bookmark_added" : "bookmark"}
-            </span>
-            <span>{inWatchlist ? "Saved" : "Watchlist"}</span>
-          </button>
+        <div className="flex flex-col items-end gap-1.5">
+          <div className="flex items-center gap-space-sm flex-wrap">
+            <button
+              type="button"
+              onClick={toggleWatchlist}
+              disabled={watchlistLoading}
+              className={`px-space-md py-space-sm rounded-lg text-label-md transition-colors flex items-center gap-space-xs ${
+                inWatchlist
+                  ? "bg-primary text-on-primary"
+                  : "bg-surface-container hover:bg-surface-container-high text-on-surface"
+              }`}
+            >
+              <span className="material-symbols-outlined text-[18px]">
+                {inWatchlist ? "bookmark_added" : "bookmark"}
+              </span>
+              <span>{inWatchlist ? "Saved" : "Watchlist"}</span>
+            </button>
 
-          <button
-            onClick={() => router.push("/notifications")}
-            className="p-space-sm bg-surface-container hover:bg-surface-container-high text-on-surface rounded-lg transition-colors flex items-center justify-center"
-            title="Set Price Alert"
-          >
-            <span className="material-symbols-outlined text-[18px]">notifications</span>
-          </button>
+            <button
+              type="button"
+              onClick={() => router.push("/notifications")}
+              className="p-space-sm bg-surface-container hover:bg-surface-container-high text-on-surface rounded-lg transition-colors flex items-center justify-center"
+              title="Notifications & Price Alerts"
+            >
+              <span className="material-symbols-outlined text-[18px]">notifications</span>
+            </button>
 
-          <button
-            onClick={() => {
-              if (navigator.clipboard) {
-                navigator.clipboard.writeText(window.location.href);
-              }
-            }}
-            className="p-space-sm bg-surface-container hover:bg-surface-container-high text-on-surface rounded-lg transition-colors flex items-center justify-center"
-            title="Share Stock Link"
-          >
-            <span className="material-symbols-outlined text-[18px]">share</span>
-          </button>
+            <button
+              type="button"
+              onClick={() => {
+                if (navigator.clipboard) {
+                  navigator.clipboard.writeText(window.location.href).then(() => {
+                    setShareCopied(true);
+                    setTimeout(() => setShareCopied(false), 2000);
+                  });
+                }
+              }}
+              className="p-space-sm bg-surface-container hover:bg-surface-container-high text-on-surface rounded-lg transition-colors flex items-center justify-center gap-1"
+              title="Share Stock Link"
+            >
+              <span className="material-symbols-outlined text-[18px]">
+                {shareCopied ? "check" : "share"}
+              </span>
+              {shareCopied && <span className="text-[11px] font-medium">Copied</span>}
+            </button>
 
-          {/* Mobile Quick Trade Buttons */}
-          <button
-            onClick={() => {
-              setMobileOrderSide("BUY");
-              setMobileOrderModalOpen(true);
-            }}
-            className="xl:hidden px-space-lg py-space-sm bg-tertiary text-on-tertiary rounded-lg text-label-md font-medium hover:opacity-90 transition-opacity"
-          >
-            Buy
-          </button>
-          <button
-            onClick={() => {
-              setMobileOrderSide("SELL");
-              setMobileOrderModalOpen(true);
-            }}
-            className="xl:hidden px-space-lg py-space-sm bg-error text-on-error rounded-lg text-label-md font-medium hover:opacity-90 transition-opacity"
-          >
-            Sell
-          </button>
+            {/* Mobile Quick Trade Buttons */}
+            <button
+              type="button"
+              onClick={() => {
+                setMobileOrderSide("BUY");
+                setMobileOrderModalOpen(true);
+              }}
+              className="xl:hidden px-space-lg py-space-sm bg-tertiary text-on-tertiary rounded-lg text-label-md font-medium hover:opacity-90 transition-opacity"
+            >
+              Buy
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                setMobileOrderSide("SELL");
+                setMobileOrderModalOpen(true);
+              }}
+              className="xl:hidden px-space-lg py-space-sm bg-error text-on-error rounded-lg text-label-md font-medium hover:opacity-90 transition-opacity"
+            >
+              Sell
+            </button>
+          </div>
+          {watchlistMsg && (
+            <span className="text-[11px] text-error font-medium">{watchlistMsg}</span>
+          )}
         </div>
       </div>
 
@@ -385,12 +426,12 @@ export default function StockDetailPage() {
             </div>
 
             {/* Real TradingView Lightweight Chart Container */}
-            <div className="relative w-full h-[450px] rounded-xl overflow-hidden bg-surface-container-low/20">
+            <div className="relative w-full rounded-xl">
               <ChartContainer
                 symbol={symbol}
                 timeframe={timeframe}
                 chartType={chartType}
-                height={450}
+                height={380}
               />
             </div>
           </div>

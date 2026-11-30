@@ -15,6 +15,20 @@ interface NotificationItem {
   created_at: string;
 }
 
+interface NotificationListResponse {
+  notifications: NotificationItem[];
+  unread_count: number;
+}
+
+interface UserMeResponse {
+  email?: string;
+  full_name?: string;
+  profile?: {
+    first_name?: string;
+    last_name?: string;
+  } | null;
+}
+
 export function MobileHeader() {
   const router = useRouter();
   const { connectionState } = useMarketWebSocket();
@@ -31,24 +45,35 @@ export function MobileHeader() {
     async function loadHeaderData() {
       try {
         const [userData, notifData] = await Promise.allSettled([
-          apiRequest<{ full_name?: string; email?: string }>("/api/v1/auth/me"),
-          apiRequest<NotificationItem[]>("/api/v1/notifications"),
+          apiRequest<UserMeResponse>("/api/v1/auth/me"),
+          apiRequest<NotificationListResponse | NotificationItem[]>("/api/v1/notifications"),
         ]);
 
         if (userData.status === "fulfilled" && userData.value) {
-          const name = userData.value.full_name || userData.value.email || "Trader";
-          const parts = name.trim().split(" ");
-          if (parts.length >= 2) {
-            setUserInitials((parts[0][0] + parts[1][0]).toUpperCase());
+          const u = userData.value;
+          const first = u.profile?.first_name?.trim() || "";
+          const last = u.profile?.last_name?.trim() || "";
+          if (first && last) {
+            setUserInitials((first[0] + last[0]).toUpperCase());
           } else {
-            setUserInitials(name.slice(0, 2).toUpperCase());
+            const name = first || u.full_name || u.email || "BR";
+            const parts = name.trim().split(/\s+/);
+            if (parts.length >= 2) {
+              setUserInitials((parts[0][0] + parts[1][0]).toUpperCase());
+            } else {
+              setUserInitials(name.slice(0, 2).toUpperCase());
+            }
           }
         }
 
         if (notifData.status === "fulfilled" && notifData.value) {
-          setNotifications(notifData.value);
-          const unread = notifData.value.filter((n) => !n.is_read).length;
-          setUnreadCount(unread);
+          const val = notifData.value;
+          const list = Array.isArray(val) ? val : val.notifications || [];
+          const count = Array.isArray(val)
+            ? list.filter((n) => !n.is_read).length
+            : Number(val.unread_count ?? list.filter((n) => !n.is_read).length);
+          setNotifications(list);
+          setUnreadCount(count);
         }
       } catch {
         // Fallback gracefully
@@ -57,29 +82,46 @@ export function MobileHeader() {
     loadHeaderData();
   }, []);
 
-  // Close notifications popup on click outside
+  // Close notifications popup on click outside or Escape
   useEffect(() => {
     function handleClickOutside(event: MouseEvent) {
       if (notifRef.current && !notifRef.current.contains(event.target as Node)) {
         setIsNotifOpen(false);
       }
     }
+    function handleKeyDown(event: KeyboardEvent) {
+      if (event.key === "Escape") setIsNotifOpen(false);
+    }
     if (isNotifOpen) {
       document.addEventListener("mousedown", handleClickOutside);
+      window.addEventListener("keydown", handleKeyDown);
     }
     return () => {
       document.removeEventListener("mousedown", handleClickOutside);
+      window.removeEventListener("keydown", handleKeyDown);
     };
   }, [isNotifOpen]);
 
   const handleMarkAllRead = async () => {
     try {
-      await apiRequest("/api/v1/notifications/read-all", { method: "POST" });
+      await apiRequest("/api/v1/notifications/mark-all-read", { method: "POST" });
       setNotifications((prev) => prev.map((n) => ({ ...n, is_read: true })));
       setUnreadCount(0);
     } catch {
-      setNotifications((prev) => prev.map((n) => ({ ...n, is_read: true })));
-      setUnreadCount(0);
+      // Keep server state honest on error
+    }
+  };
+
+  const handleMarkOneRead = async (notif: NotificationItem) => {
+    if (notif.is_read) return;
+    try {
+      await apiRequest(`/api/v1/notifications/${notif.id}/read`, { method: "PATCH" });
+      setNotifications((prev) =>
+        prev.map((n) => (n.id === notif.id ? { ...n, is_read: true } : n))
+      );
+      setUnreadCount((prev) => Math.max(0, prev - 1));
+    } catch {
+      // Ignore transient error
     }
   };
 
@@ -105,6 +147,7 @@ export function MobileHeader() {
         <div className="flex items-center gap-space-sm">
           {/* Search Trigger */}
           <button
+            type="button"
             onClick={() => router.push("/explore")}
             className="w-11 h-11 flex items-center justify-center rounded-full text-on-surface-variant hover:bg-surface-variant transition-colors"
             aria-label="Search"
@@ -115,6 +158,7 @@ export function MobileHeader() {
           {/* Notifications Trigger & Dropdown */}
           <div className="relative" ref={notifRef}>
             <button
+              type="button"
               onClick={() => setIsNotifOpen(!isNotifOpen)}
               className="w-11 h-11 flex items-center justify-center rounded-full text-on-surface-variant hover:bg-surface-variant transition-colors relative"
               aria-label="Notifications"
@@ -138,6 +182,7 @@ export function MobileHeader() {
                   </div>
                   {unreadCount > 0 && (
                     <button
+                      type="button"
                       onClick={handleMarkAllRead}
                       className="text-[11px] text-primary hover:underline font-medium"
                     >
@@ -159,9 +204,11 @@ export function MobileHeader() {
                     </div>
                   ) : (
                     notifications.slice(0, 5).map((notif) => (
-                      <div
+                      <button
+                        type="button"
                         key={notif.id}
-                        className={`p-3 flex items-start gap-2.5 transition-colors ${
+                        onClick={() => handleMarkOneRead(notif)}
+                        className={`w-full text-left p-3 flex items-start gap-2.5 transition-colors hover:bg-surface-container-low ${
                           !notif.is_read ? "bg-surface-container-low/60" : ""
                         }`}
                       >
@@ -196,9 +243,18 @@ export function MobileHeader() {
                             })}
                           </span>
                         </div>
-                      </div>
+                      </button>
                     ))
                   )}
+                </div>
+                <div className="p-2 border-t border-outline-variant/30 bg-surface-container-low text-center">
+                  <Link
+                    href="/notifications"
+                    onClick={() => setIsNotifOpen(false)}
+                    className="text-[11px] font-semibold text-primary hover:underline"
+                  >
+                    View all notifications
+                  </Link>
                 </div>
               </div>
             )}
@@ -207,10 +263,11 @@ export function MobileHeader() {
           {/* Profile Avatar Button */}
           <Link
             href="/profile"
-            className="w-8 h-8 rounded-full bg-primary flex items-center justify-center text-on-primary hover:opacity-90 transition-opacity"
+            className="w-8 h-8 rounded-full bg-primary flex items-center justify-center text-on-primary text-xs font-semibold hover:opacity-90 transition-opacity"
             aria-label="Profile"
+            title="Profile & Settings"
           >
-            <span className="material-symbols-outlined text-[18px]">person</span>
+            {userInitials}
           </Link>
         </div>
       </div>

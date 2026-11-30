@@ -23,6 +23,12 @@ class OrderCreate(BaseModel):
     stop_price: Optional[Decimal] = Field(None, gt=0)
 
 
+class OrderUpdate(BaseModel):
+    quantity: Optional[Decimal] = Field(None, gt=0)
+    price: Optional[Decimal] = Field(None, gt=0)
+    stop_price: Optional[Decimal] = Field(None, gt=0)
+
+
 class OrderResponse(BaseModel):
     id: str
     user_id: str

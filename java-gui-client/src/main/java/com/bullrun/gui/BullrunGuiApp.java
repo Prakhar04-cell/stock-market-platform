@@ -7,7 +7,9 @@ import javafx.scene.Scene;
 import javafx.stage.Stage;
 
 /**
- * Main JavaFX Application entry point for BullRun Desktop GUI Client (PART I).
+ * Main JavaFX Application entry point for BullRun Desktop GUI Client.
+ * Reads backend microservice URL from JVM property {@code bullrun.api.url}
+ * or environment variable {@code BULLRUN_JAVA_API_URL}.
  */
 public class BullrunGuiApp extends Application {
 
@@ -16,7 +18,14 @@ public class BullrunGuiApp extends Application {
 
     @Override
     public void start(Stage primaryStage) {
-        ApiClient apiClient = new ApiClient(DEFAULT_API_URL);
+        String configuredUrl = System.getProperty(
+            "bullrun.api.url",
+            System.getenv("BULLRUN_JAVA_API_URL") != null
+                ? System.getenv("BULLRUN_JAVA_API_URL")
+                : DEFAULT_API_URL
+        );
+
+        ApiClient apiClient = new ApiClient(configuredUrl);
         DashboardView dashboardView = new DashboardView(apiClient);
 
         Scene scene = new Scene(dashboardView, 1180, 760);

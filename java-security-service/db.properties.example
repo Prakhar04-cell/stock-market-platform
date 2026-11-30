@@ -1,0 +1,7 @@
+# Optional Spring Boot properties override file.
+# Copy to java-security-service/db.properties (gitignored) for local IDE execution.
+
+spring.datasource.url=jdbc:postgresql://localhost:5432/bullrun
+spring.datasource.username=your_db_username
+spring.datasource.password=your_db_password
+bullrun.security.jwt.secret=replace_with_a_strong_256_bit_random_secret_at_least_32_characters

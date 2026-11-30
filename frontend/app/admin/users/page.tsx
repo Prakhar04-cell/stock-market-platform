@@ -6,15 +6,13 @@ import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Badge } from "@/components/ui/badge";
 import { Table, TableHeader, TableRow, TableHead, TableBody, TableCell } from "@/components/ui/table";
+import { Modal } from "@/components/ui/modal";
 import { formatDateTime } from "@/lib/utils";
 import {
   Users,
   Search,
   Shield,
   ShieldCheck,
-  UserCheck,
-  UserX,
-  Filter,
   RefreshCw,
 } from "lucide-react";
 
@@ -22,6 +20,11 @@ interface AdminUserItem {
   id: string;
   email: string;
   full_name?: string;
+  profile?: {
+    first_name?: string | null;
+    last_name?: string | null;
+    phone?: string | null;
+  } | null;
   is_active: boolean;
   is_verified?: boolean;
   roles?: string[];
@@ -35,6 +38,15 @@ export default function AdminUsersPage() {
   const [roleFilter, setRoleFilter] = useState<"ALL" | "ADMIN" | "TRADER">("ALL");
   const [statusFilter, setStatusFilter] = useState<"ALL" | "ACTIVE" | "INACTIVE">("ALL");
   const [isLoading, setIsLoading] = useState(true);
+  const [actionError, setActionError] = useState<string | null>(null);
+  const [actionSuccess, setActionSuccess] = useState<string | null>(null);
+
+  const [pendingAction, setPendingAction] = useState<{
+    type: "status" | "role";
+    user: AdminUserItem;
+    nextRole?: string;
+  } | null>(null);
+  const [isSubmitting, setIsSubmitting] = useState(false);
 
   const loadUsers = async (search = "") => {
     setIsLoading(true);
@@ -60,18 +72,34 @@ export default function AdminUsersPage() {
     loadUsers(searchQuery);
   };
 
-  const handleToggleStatus = async (user: AdminUserItem) => {
-    const action = user.is_active ? "deactivate" : "activate";
-    if (!confirm(`Are you sure you want to ${action} user ${user.email}? This will create an audit log.`)) return;
-
+  const confirmAndApplyAction = async () => {
+    if (!pendingAction) return;
+    setIsSubmitting(true);
+    setActionError(null);
+    setActionSuccess(null);
     try {
-      await apiRequest(`/api/v1/admin/users/${user.id}`, {
-        method: "PUT",
-        body: JSON.stringify({ is_active: !user.is_active }),
-      });
-      loadUsers(searchQuery);
+      const { type, user, nextRole } = pendingAction;
+      if (type === "status") {
+        await apiRequest(`/api/v1/admin/users/${user.id}`, {
+          method: "PUT",
+          body: { is_active: !user.is_active },
+        });
+        setActionSuccess(
+          `Account ${user.email} has been ${user.is_active ? "deactivated" : "activated"}.`
+        );
+      } else if (type === "role" && nextRole) {
+        await apiRequest(`/api/v1/admin/users/${user.id}`, {
+          method: "PUT",
+          body: { role_names: [nextRole] },
+        });
+        setActionSuccess(`Updated role for ${user.email} to ${nextRole}.`);
+      }
+      setPendingAction(null);
+      await loadUsers(searchQuery);
     } catch (err: any) {
-      alert(err.message || "Failed to update user status");
+      setActionError(err?.message || "Failed to update user account.");
+    } finally {
+      setIsSubmitting(false);
     }
   };
 
@@ -151,6 +179,7 @@ export default function AdminUsersPage() {
           </select>
 
           <Button
+            type="button"
             size="sm"
             variant="outline"
             onClick={() => {
@@ -167,6 +196,32 @@ export default function AdminUsersPage() {
         </div>
       </div>
 
+      {actionError && (
+        <div className="p-3 rounded-xl bg-rose-50 border border-rose-200 text-rose-700 text-xs flex items-center justify-between">
+          <span>{actionError}</span>
+          <button
+            type="button"
+            onClick={() => setActionError(null)}
+            className="font-semibold underline ml-3"
+          >
+            Dismiss
+          </button>
+        </div>
+      )}
+
+      {actionSuccess && (
+        <div className="p-3 rounded-xl bg-emerald-50 border border-emerald-200 text-emerald-700 text-xs flex items-center justify-between">
+          <span>{actionSuccess}</span>
+          <button
+            type="button"
+            onClick={() => setActionSuccess(null)}
+            className="font-semibold underline ml-3"
+          >
+            Dismiss
+          </button>
+        </div>
+      )}
+
       {/* Users Table Card */}
       <div className="bg-white border border-[#E5E7EB] rounded-2xl shadow-card overflow-hidden">
         <Table>
@@ -177,12 +232,11 @@ export default function AdminUsersPage() {
               <TableHead className="font-semibold text-xs text-[#475569]">Role</TableHead>
               <TableHead className="font-semibold text-xs text-[#475569]">Status</TableHead>
               <TableHead className="font-semibold text-xs text-[#475569]">Registered At</TableHead>
-              <TableHead className="font-semibold text-xs text-[#475569] text-center">Action</TableHead>
+              <TableHead className="font-semibold text-xs text-[#475569] text-center">Actions</TableHead>
             </TableRow>
           </TableHeader>
           <TableBody>
             {isLoading ? (
-              // Loading Skeleton Rows
               Array.from({ length: 4 }).map((_, idx) => (
                 <TableRow key={`skeleton-${idx}`} className="animate-pulse">
                   <TableCell>
@@ -201,21 +255,25 @@ export default function AdminUsersPage() {
                     <div className="h-4 bg-slate-200 rounded w-28"></div>
                   </TableCell>
                   <TableCell className="text-center">
-                    <div className="h-6 bg-slate-200 rounded w-16 mx-auto"></div>
+                    <div className="h-6 bg-slate-200 rounded w-24 mx-auto"></div>
                   </TableCell>
                 </TableRow>
               ))
             ) : filteredUsers.length > 0 ? (
               filteredUsers.map((u) => {
                 const isAdmin = u.roles?.includes("ADMIN") || u.role === "ADMIN";
-                const roleName = isAdmin ? "ADMIN" : (u.roles?.[0] || u.role || "TRADER");
+                const roleName = isAdmin ? "ADMIN" : u.roles?.[0] || u.role || "TRADER";
+                const fullName =
+                  [u.profile?.first_name, u.profile?.last_name].filter(Boolean).join(" ").trim() ||
+                  u.full_name ||
+                  "—";
 
                 return (
                   <TableRow key={u.id} className="hover:bg-[#F8FAFC]/60 transition-colors">
                     <TableCell className="font-medium text-[#111827] font-mono text-xs">
                       {u.email}
                     </TableCell>
-                    <TableCell className="text-[#4B5563] font-normal text-xs">{u.full_name || "—"}</TableCell>
+                    <TableCell className="text-[#4B5563] font-normal text-xs">{fullName}</TableCell>
                     <TableCell>
                       <span
                         className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-md text-[11px] font-medium border ${
@@ -224,7 +282,11 @@ export default function AdminUsersPage() {
                             : "bg-cyan-50 text-cyan-700 border-cyan-200"
                         }`}
                       >
-                        {isAdmin ? <ShieldCheck className="w-3 h-3 text-purple-600" /> : <Shield className="w-3 h-3 text-cyan-600" />}
+                        {isAdmin ? (
+                          <ShieldCheck className="w-3 h-3 text-purple-600" />
+                        ) : (
+                          <Shield className="w-3 h-3 text-cyan-600" />
+                        )}
                         {roleName}
                       </span>
                     </TableCell>
@@ -237,16 +299,32 @@ export default function AdminUsersPage() {
                       {formatDateTime(u.created_at)}
                     </TableCell>
                     <TableCell className="text-center">
-                      <button
-                        onClick={() => handleToggleStatus(u)}
-                        className={`px-2.5 py-1 rounded-lg text-xs font-medium transition-colors ${
-                          u.is_active
-                            ? "text-rose-600 hover:bg-rose-50 border border-rose-200"
-                            : "text-emerald-700 hover:bg-emerald-50 border border-emerald-200"
-                        }`}
-                      >
-                        {u.is_active ? "Deactivate" : "Activate"}
-                      </button>
+                      <div className="flex items-center justify-center gap-1.5">
+                        <button
+                          type="button"
+                          onClick={() =>
+                            setPendingAction({
+                              type: "role",
+                              user: u,
+                              nextRole: isAdmin ? "TRADER" : "ADMIN",
+                            })
+                          }
+                          className="px-2.5 py-1 rounded-lg text-xs font-medium text-indigo-700 hover:bg-indigo-50 border border-indigo-200 transition-colors"
+                        >
+                          {isAdmin ? "Set Trader" : "Make Admin"}
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => setPendingAction({ type: "status", user: u })}
+                          className={`px-2.5 py-1 rounded-lg text-xs font-medium transition-colors ${
+                            u.is_active
+                              ? "text-rose-600 hover:bg-rose-50 border border-rose-200"
+                              : "text-emerald-700 hover:bg-emerald-50 border border-emerald-200"
+                          }`}
+                        >
+                          {u.is_active ? "Deactivate" : "Activate"}
+                        </button>
+                      </div>
                     </TableCell>
                   </TableRow>
                 );
@@ -266,6 +344,7 @@ export default function AdminUsersPage() {
                     </p>
                     {(searchQuery || roleFilter !== "ALL" || statusFilter !== "ALL") && (
                       <Button
+                        type="button"
                         size="sm"
                         variant="outline"
                         onClick={() => {
@@ -286,6 +365,52 @@ export default function AdminUsersPage() {
           </TableBody>
         </Table>
       </div>
+
+      {/* Confirmation Modal */}
+      <Modal
+        isOpen={Boolean(pendingAction)}
+        onClose={() => {
+          if (!isSubmitting) setPendingAction(null);
+        }}
+        title={
+          pendingAction?.type === "role" ? "Confirm Role Change" : "Confirm Account Status Change"
+        }
+      >
+        {pendingAction && (
+          <div className="space-y-4">
+            <p className="text-sm text-[#4B5563]">
+              {pendingAction.type === "status"
+                ? `Are you sure you want to ${
+                    pendingAction.user.is_active ? "deactivate" : "activate"
+                  } account ${pendingAction.user.email}? This action writes an immutable audit log.`
+                : `Change role for ${pendingAction.user.email} to ${pendingAction.nextRole}? This action writes an immutable audit log.`}
+            </p>
+            {actionError && (
+              <p className="text-xs text-rose-600 font-medium">{actionError}</p>
+            )}
+            <div className="flex justify-end gap-2 pt-2">
+              <Button
+                type="button"
+                variant="outline"
+                size="sm"
+                disabled={isSubmitting}
+                onClick={() => setPendingAction(null)}
+              >
+                Cancel
+              </Button>
+              <Button
+                type="button"
+                size="sm"
+                isLoading={isSubmitting}
+                onClick={confirmAndApplyAction}
+                className="bg-primary text-white hover:bg-primary/90"
+              >
+                Confirm
+              </Button>
+            </div>
+          </div>
+        )}
+      </Modal>
     </div>
   );
 }

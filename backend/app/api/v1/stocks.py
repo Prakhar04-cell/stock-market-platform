@@ -48,6 +48,7 @@ def _to_stock_response(stock: Stock, quote: Optional[Any] = None) -> StockRespon
         ltp=Decimal(str(ltp)) if ltp is not None else None,
         day_change=Decimal(str(day_change)) if day_change is not None else None,
         day_change_percent=Decimal(str(day_change_pct)) if day_change_pct is not None else None,
+        volume=quote.volume if quote and getattr(quote, "volume", None) is not None else None,
     )
 
 
@@ -141,7 +142,11 @@ async def get_stock_by_symbol(
         )
     )
     res = await db.execute(stmt)
-    stock = res.scalar_one_or_none()
+    candidates = res.scalars().all()
+    stock = None
+    if candidates:
+        preferred = [s for s in candidates if s.exchange and s.exchange.code.upper() == exchange.upper()]
+        stock = preferred[0] if preferred else candidates[0]
 
     # If not yet in Stock table, check Instrument master and auto-link/create
     if not stock:

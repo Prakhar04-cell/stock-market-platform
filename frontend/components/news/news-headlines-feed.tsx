@@ -213,47 +213,62 @@ export function NewsHeadlinesFeed({
       ) : (
         /* 6. Headline List */
         <div className="flex flex-col divide-y divide-surface-container-high/60">
-          {headlines.map((item) => (
-            <a
-              key={item.id}
-              href={item.original_url}
-              target="_blank"
-              rel="noopener noreferrer"
-              className="group py-2.5 px-2 -mx-2 rounded-lg hover:bg-surface-container-low/70 transition-colors flex flex-col gap-1.5"
-            >
-              {/* Primary Visual: Headline */}
-              <div className="flex items-start justify-between gap-2">
-                <h3 className="text-xs sm:text-sm font-medium text-on-surface group-hover:text-primary transition-colors line-clamp-2 leading-snug">
-                  {item.headline}
-                </h3>
-                <ExternalLink className="w-3.5 h-3.5 text-on-surface-variant/40 group-hover:text-primary shrink-0 mt-0.5 transition-colors" />
-              </div>
+          {headlines.map((item) => {
+            const hasValidUrl =
+              typeof item.original_url === "string" && /^https?:\/\//i.test(item.original_url);
+            const Wrapper: any = hasValidUrl ? "a" : "div";
+            const wrapperProps = hasValidUrl
+              ? {
+                  href: item.original_url,
+                  target: "_blank",
+                  rel: "noopener noreferrer",
+                }
+              : {};
 
-              {/* Supporting Metadata: Publisher, Time, Related Ticker */}
-              <div className="flex items-center gap-2 text-[11px] text-on-surface-variant flex-wrap">
-                <span className="font-semibold text-on-surface/80">
-                  {item.publisher}
-                </span>
-                <span>•</span>
-                <span className="font-mono text-on-surface-variant">
-                  {formatRelativeTime(item.published_at)}
-                </span>
+            return (
+              <Wrapper
+                key={item.id}
+                {...wrapperProps}
+                className={`group py-2.5 px-2 -mx-2 rounded-lg transition-colors flex flex-col gap-1.5 ${
+                  hasValidUrl ? "hover:bg-surface-container-low/70 cursor-pointer" : "opacity-80"
+                }`}
+              >
+                {/* Primary Visual: Headline */}
+                <div className="flex items-start justify-between gap-2">
+                  <h3 className="text-xs sm:text-sm font-medium text-on-surface group-hover:text-primary transition-colors line-clamp-2 leading-snug">
+                    {item.headline}
+                  </h3>
+                  {hasValidUrl && (
+                    <ExternalLink className="w-3.5 h-3.5 text-on-surface-variant/40 group-hover:text-primary shrink-0 mt-0.5 transition-colors" />
+                  )}
+                </div>
 
-                {item.related_symbols && item.related_symbols.length > 0 && (
-                  <div className="flex items-center gap-1 ml-auto">
-                    {item.related_symbols.slice(0, 2).map((sym) => (
-                      <span
-                        key={sym}
-                        className="px-1.5 py-0.2 bg-primary/10 text-primary rounded font-mono text-[10px] font-semibold"
-                      >
-                        {sym}
-                      </span>
-                    ))}
-                  </div>
-                )}
-              </div>
-            </a>
-          ))}
+                {/* Supporting Metadata: Publisher, Time, Related Ticker */}
+                <div className="flex items-center gap-2 text-[11px] text-on-surface-variant flex-wrap">
+                  <span className="font-semibold text-on-surface/80">
+                    {item.publisher}
+                  </span>
+                  <span>•</span>
+                  <span className="font-mono text-on-surface-variant">
+                    {formatRelativeTime(item.published_at)}
+                  </span>
+
+                  {item.related_symbols && item.related_symbols.length > 0 && (
+                    <div className="flex items-center gap-1 ml-auto">
+                      {item.related_symbols.slice(0, 2).map((sym) => (
+                        <span
+                          key={sym}
+                          className="px-1.5 py-0.2 bg-primary/10 text-primary rounded font-mono text-[10px] font-semibold"
+                        >
+                          {sym}
+                        </span>
+                      ))}
+                    </div>
+                  )}
+                </div>
+              </Wrapper>
+            );
+          })}
         </div>
       )}
 

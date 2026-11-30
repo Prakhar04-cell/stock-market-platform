@@ -4,11 +4,13 @@ import React, { useEffect, useRef, useState, useCallback } from "react";
 import {
   createChart,
   CandlestickSeries,
+  AreaSeries,
   HistogramSeries,
   ColorType,
   IChartApi,
   ISeriesApi,
   CandlestickData,
+  AreaData,
   HistogramData,
   Time,
 } from "lightweight-charts";
@@ -20,8 +22,48 @@ import { AlertCircle, RefreshCw } from "lucide-react";
 export interface TradingViewChartProps {
   symbol: string;
   interval?: string;
+  chartType?: "area" | "candle";
   height?: number;
   className?: string;
+}
+
+function resolveCandleQuery(tf: string): { apiInterval: string; fromDate?: string; isIntraday: boolean } {
+  const upper = (tf || "1D").toUpperCase();
+  const today = new Date();
+  const formatDate = (d: Date) => d.toISOString().split("T")[0];
+
+  if (tf === "1m" || tf === "5m" || tf === "15m" || tf === "30m" || tf === "1h") {
+    return { apiInterval: tf, isIntraday: true };
+  }
+  if (upper === "1W") {
+    return { apiInterval: "1W", isIntraday: false };
+  }
+  if (upper === "1M") {
+    const d = new Date(today);
+    d.setMonth(d.getMonth() - 1);
+    return { apiInterval: "1D", fromDate: formatDate(d), isIntraday: false };
+  }
+  if (upper === "3M") {
+    const d = new Date(today);
+    d.setMonth(d.getMonth() - 3);
+    return { apiInterval: "1D", fromDate: formatDate(d), isIntraday: false };
+  }
+  if (upper === "6M") {
+    const d = new Date(today);
+    d.setMonth(d.getMonth() - 6);
+    return { apiInterval: "1D", fromDate: formatDate(d), isIntraday: false };
+  }
+  if (upper === "1Y") {
+    const d = new Date(today);
+    d.setFullYear(d.getFullYear() - 1);
+    return { apiInterval: "1W", fromDate: formatDate(d), isIntraday: false };
+  }
+  if (upper === "ALL") {
+    const d = new Date(today);
+    d.setFullYear(d.getFullYear() - 5);
+    return { apiInterval: "1M", fromDate: formatDate(d), isIntraday: false };
+  }
+  return { apiInterval: "1D", isIntraday: false };
 }
 
 interface RawCandle {
@@ -36,6 +78,7 @@ interface RawCandle {
 export function TradingViewChart({
   symbol,
   interval = "1D",
+  chartType = "candle",
   height = 360,
   className = "",
 }: TradingViewChartProps) {
@@ -43,7 +86,9 @@ export function TradingViewChart({
   const chartContainerRef = useRef<HTMLDivElement>(null);
   const chartRef = useRef<IChartApi | null>(null);
   const candleSeriesRef = useRef<ISeriesApi<"Candlestick"> | null>(null);
+  const areaSeriesRef = useRef<ISeriesApi<"Area"> | null>(null);
   const volumeSeriesRef = useRef<ISeriesApi<"Histogram"> | null>(null);
+  const abortControllerRef = useRef<AbortController | null>(null);
 
   const [isLoading, setIsLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
@@ -51,12 +96,29 @@ export function TradingViewChart({
   const lastBarRef = useRef<{ time: Time; open: number; high: number; low: number; close: number; volume: number } | null>(null);
 
   const fetchAndSetCandles = useCallback(async () => {
+    if (!cleanSymbol) {
+      setIsLoading(false);
+      setHasData(false);
+      return;
+    }
+
+    abortControllerRef.current?.abort();
+    const controller = new AbortController();
+    abortControllerRef.current = controller;
+
     setIsLoading(true);
     setError(null);
     try {
+      const { apiInterval, fromDate, isIntraday } = resolveCandleQuery(interval);
+      const params = new URLSearchParams({ interval: apiInterval });
+      if (fromDate) params.set("from", fromDate);
+
       const data = await apiRequest<RawCandle[]>(
-        `/api/v1/market/candles/${encodeURIComponent(cleanSymbol)}?interval=${interval}`
+        `/api/v1/market/candles/${encodeURIComponent(cleanSymbol)}?${params.toString()}`,
+        { signal: controller.signal }
       );
+
+      if (controller.signal.aborted) return;
 
       if (!data || data.length === 0) {
         setHasData(false);
@@ -64,70 +126,89 @@ export function TradingViewChart({
         return;
       }
 
-
-      // Format and sort candles ascending by timestamp
-      const formattedCandles: CandlestickData<Time>[] = [];
-      const formattedVolumes: HistogramData<Time>[] = [];
-      const seenTimes = new Set<number>();
-
-      const isIntraday = interval.includes("m") || interval.includes("h");
+      // Deduplicate by final chart time key and sort ascending
+      const dedupedByKey = new Map<
+        string,
+        { time: Time; sortKey: number; open: number; high: number; low: number; close: number; volume: number }
+      >();
 
       for (const item of data) {
         const dateObj = new Date(item.timestamp);
         const unixSec = Math.floor(dateObj.getTime() / 1000);
-        if (isNaN(unixSec) || seenTimes.has(unixSec)) continue;
-        seenTimes.add(unixSec);
+        if (!Number.isFinite(unixSec)) continue;
 
-        const timeVal = (isIntraday
-          ? unixSec
-          : item.timestamp.split("T")[0]) as Time;
+        const dayStr = item.timestamp.split("T")[0];
+        const timeVal = (isIntraday ? unixSec : dayStr) as Time;
+        const mapKey = String(timeVal);
 
         const open = typeof item.open === "string" ? parseFloat(item.open) : item.open;
         const high = typeof item.high === "string" ? parseFloat(item.high) : item.high;
         const low = typeof item.low === "string" ? parseFloat(item.low) : item.low;
         const close = typeof item.close === "string" ? parseFloat(item.close) : item.close;
+        if (!Number.isFinite(open) || !Number.isFinite(close)) continue;
 
-        formattedCandles.push({
+        dedupedByKey.set(mapKey, {
           time: timeVal,
+          sortKey: unixSec,
           open,
-          high,
-          low,
+          high: Number.isFinite(high) ? high : close,
+          low: Number.isFinite(low) ? low : close,
           close,
-        });
-
-        formattedVolumes.push({
-          time: timeVal,
-          value: item.volume || 0,
-          color: close >= open ? "rgba(16, 185, 129, 0.3)" : "rgba(244, 63, 94, 0.3)",
+          volume: item.volume || 0,
         });
       }
 
-      if (formattedCandles.length > 0 && candleSeriesRef.current && volumeSeriesRef.current) {
-        candleSeriesRef.current.setData(formattedCandles);
+      const sortedBars = Array.from(dedupedByKey.values()).sort((a, b) => a.sortKey - b.sortKey);
+
+      const formattedCandles: CandlestickData<Time>[] = sortedBars.map((b) => ({
+        time: b.time,
+        open: b.open,
+        high: b.high,
+        low: b.low,
+        close: b.close,
+      }));
+      const formattedArea: AreaData<Time>[] = sortedBars.map((b) => ({
+        time: b.time,
+        value: b.close,
+      }));
+      const formattedVolumes: HistogramData<Time>[] = sortedBars.map((b) => ({
+        time: b.time,
+        value: b.volume,
+        color: b.close >= b.open ? "rgba(16, 185, 129, 0.3)" : "rgba(244, 63, 94, 0.3)",
+      }));
+
+      if (sortedBars.length > 0 && volumeSeriesRef.current) {
+        if (chartType === "area" && areaSeriesRef.current) {
+          areaSeriesRef.current.setData(formattedArea);
+        } else if (candleSeriesRef.current) {
+          candleSeriesRef.current.setData(formattedCandles);
+        }
         volumeSeriesRef.current.setData(formattedVolumes);
         chartRef.current?.timeScale().fitContent();
 
-        const last = formattedCandles[formattedCandles.length - 1];
-        const lastVol = formattedVolumes[formattedVolumes.length - 1];
+        const last = sortedBars[sortedBars.length - 1];
         lastBarRef.current = {
           time: last.time,
           open: last.open,
           high: last.high,
           low: last.low,
           close: last.close,
-          volume: lastVol.value,
+          volume: last.volume,
         };
         setHasData(true);
       } else {
         setHasData(false);
       }
     } catch (err: any) {
+      if (err?.name === "AbortError") return;
       setError(err?.message || "Market data stream disconnected or historical candles unavailable.");
       setHasData(false);
     } finally {
-      setIsLoading(false);
+      if (!controller.signal.aborted) {
+        setIsLoading(false);
+      }
     }
-  }, [cleanSymbol, interval]);
+  }, [cleanSymbol, interval, chartType]);
 
 
   // Initialize Lightweight Chart
@@ -179,13 +260,25 @@ export function TradingViewChart({
       },
     });
 
-    const candleSeries = chart.addSeries(CandlestickSeries, {
-      upColor: "#10b981",
-      downColor: "#f43f5e",
-      borderVisible: false,
-      wickUpColor: "#10b981",
-      wickDownColor: "#f43f5e",
-    });
+    let candleSeries: ISeriesApi<"Candlestick"> | null = null;
+    let areaSeries: ISeriesApi<"Area"> | null = null;
+
+    if (chartType === "area") {
+      areaSeries = chart.addSeries(AreaSeries, {
+        lineColor: "#4f46e5",
+        topColor: "rgba(79, 70, 229, 0.28)",
+        bottomColor: "rgba(79, 70, 229, 0.02)",
+        lineWidth: 2,
+      });
+    } else {
+      candleSeries = chart.addSeries(CandlestickSeries, {
+        upColor: "#10b981",
+        downColor: "#f43f5e",
+        borderVisible: false,
+        wickUpColor: "#10b981",
+        wickDownColor: "#f43f5e",
+      });
+    }
 
     const volumeSeries = chart.addSeries(HistogramSeries, {
       priceFormat: {
@@ -203,6 +296,7 @@ export function TradingViewChart({
 
     chartRef.current = chart;
     candleSeriesRef.current = candleSeries;
+    areaSeriesRef.current = areaSeries;
     volumeSeriesRef.current = volumeSeries;
 
     // Handle container resize
@@ -223,23 +317,25 @@ export function TradingViewChart({
     fetchAndSetCandles();
 
     return () => {
+      abortControllerRef.current?.abort();
       resizeObserver.disconnect();
       chart.remove();
       chartRef.current = null;
       candleSeriesRef.current = null;
+      areaSeriesRef.current = null;
       volumeSeriesRef.current = null;
     };
-  }, [fetchAndSetCandles, height, interval]);
+  }, [fetchAndSetCandles, height, interval, chartType]);
 
   // Live WebSocket Tick Subscription
   useEffect(() => {
     if (!cleanSymbol) return;
 
     const handleTick = (update: WsPriceUpdate) => {
-      if (!candleSeriesRef.current || !lastBarRef.current) return;
+      if ((!candleSeriesRef.current && !areaSeriesRef.current) || !lastBarRef.current) return;
 
       const price = typeof update.ltp === "string" ? parseFloat(update.ltp) : update.ltp;
-      if (!price || isNaN(price)) return;
+      if (!price || isNaN(price) || price <= 0) return;
 
       const last = lastBarRef.current;
       const updatedBar: CandlestickData<Time> = {
@@ -258,7 +354,11 @@ export function TradingViewChart({
       };
 
       try {
-        candleSeriesRef.current.update(updatedBar);
+        if (areaSeriesRef.current) {
+          areaSeriesRef.current.update({ time: last.time, value: price });
+        } else if (candleSeriesRef.current) {
+          candleSeriesRef.current.update(updatedBar);
+        }
       } catch {
         // Silently skip if time alignment differs
       }
@@ -266,7 +366,7 @@ export function TradingViewChart({
 
     const unsub = marketWs.subscribe(cleanSymbol, handleTick);
     return unsub;
-  }, [cleanSymbol]);
+  }, [cleanSymbol, chartType]);
 
   return (
     <div className={`relative w-full ${className}`} style={{ height }}>

@@ -38,14 +38,21 @@ export interface FormatOptions {
  * @param amount - The numeric or string value
  * @param decimals - Decimal places (defaults to 2; pass 0 for integer amounts)
  */
+function toFiniteNumber(val: number | string | null | undefined): number | null {
+  if (val === null || val === undefined) return null;
+  if (typeof val === "string" && val.trim() === "") return null;
+  const num = typeof val === "string" ? Number(val) : val;
+  return Number.isFinite(num) ? num : null;
+}
+
 export function formatINR(
   amount: number | string | null | undefined,
   decimals: number = 2
 ): string {
-  if (amount === null || amount === undefined || isNaN(Number(amount))) {
+  const num = toFiniteNumber(amount);
+  if (num === null) {
     return decimals > 0 ? `₹0.${"0".repeat(decimals)}` : "₹0";
   }
-  const num = typeof amount === "string" ? parseFloat(amount) : amount;
   return new Intl.NumberFormat("en-IN", {
     style: "currency",
     currency: "INR",
@@ -62,10 +69,10 @@ export function formatIndianNumber(
   amount: number | string | null | undefined,
   decimals: number = 2
 ): string {
-  if (amount === null || amount === undefined || isNaN(Number(amount))) {
+  const num = toFiniteNumber(amount);
+  if (num === null) {
     return decimals > 0 ? `0.${"0".repeat(decimals)}` : "0";
   }
-  const num = typeof amount === "string" ? parseFloat(amount) : amount;
   return new Intl.NumberFormat("en-IN", {
     minimumFractionDigits: decimals,
     maximumFractionDigits: decimals,
@@ -86,10 +93,10 @@ export function formatCompactINR(
   amount: number | string | null | undefined,
   decimals: number = 2
 ): string {
-  if (amount === null || amount === undefined || isNaN(Number(amount))) {
+  const num = toFiniteNumber(amount);
+  if (num === null) {
     return "₹0.00";
   }
-  const num = typeof amount === "string" ? parseFloat(amount) : amount;
   const abs = Math.abs(num);
   const sign = num < 0 ? "-" : "";
 
@@ -129,10 +136,10 @@ export function formatLakhCrore(
 export function formatStockPrice(
   price: number | string | null | undefined
 ): string {
-  if (price === null || price === undefined || isNaN(Number(price))) {
+  const num = toFiniteNumber(price);
+  if (num === null) {
     return "—";
   }
-  const num = typeof price === "string" ? parseFloat(price) : price;
   return new Intl.NumberFormat("en-IN", {
     style: "currency",
     currency: "INR",
@@ -152,10 +159,10 @@ export function formatPercentage(
   value: number | string | null | undefined,
   decimals: number = 2
 ): string {
-  if (value === null || value === undefined || isNaN(Number(value))) {
+  const num = toFiniteNumber(value);
+  if (num === null) {
     return "0.00%";
   }
-  const num = typeof value === "string" ? parseFloat(value) : value;
 
   // Zero check with precision threshold to prevent floating point anomalies like +0.00%
   if (Math.abs(num) < 0.00001) {
@@ -185,12 +192,7 @@ export function formatPnL(
   isNegative: boolean;
   isZero: boolean;
 } {
-  const pnlNum =
-    pnl === null || pnl === undefined || isNaN(Number(pnl))
-      ? 0
-      : typeof pnl === "string"
-      ? parseFloat(pnl)
-      : pnl;
+  const pnlNum = toFiniteNumber(pnl) ?? 0;
 
   const isZero = Math.abs(pnlNum) < 0.005; // Less than half a paisa is zero
   const isPositive = !isZero && pnlNum > 0;
@@ -209,10 +211,10 @@ export function formatPnL(
   }
 
   let percentText = "";
-  if (percent !== undefined && percent !== null && !isNaN(Number(percent))) {
-    const pctNum = typeof percent === "string" ? parseFloat(percent) : percent;
+  const pctNum = toFiniteNumber(percent);
+  if (pctNum !== null) {
     if (Math.abs(pctNum) < 0.005) {
-      percentText = isPositive ? "+0.00%" : isNegative ? "-0.00%" : "0.00%";
+      percentText = "0.00%";
     } else {
       const pctSign = pctNum > 0 ? "+" : "";
       percentText = `${pctSign}${pctNum.toFixed(2)}%`;
@@ -247,10 +249,10 @@ export function formatPnL(
  * Never used for stock prices, portfolio value, orders, or P&L.
  */
 export function formatLPA(amount: number | string | null | undefined): string {
-  if (amount === null || amount === undefined || isNaN(Number(amount))) {
+  const num = toFiniteNumber(amount);
+  if (num === null) {
     return "₹0 LPA";
   }
-  const num = typeof amount === "string" ? parseFloat(amount) : amount;
   const lpa = num / 100000;
   return `₹${lpa.toFixed(lpa % 1 === 0 ? 0 : 2)} LPA`;
 }

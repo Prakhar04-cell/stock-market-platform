@@ -1,6 +1,6 @@
 "use client";
 
-import React, { useState } from "react";
+import React, { useEffect, useState } from "react";
 import { cn, normalizeStockSymbol } from "@/lib/utils";
 import { LineChart } from "lucide-react";
 import { TradingViewChart } from "./tradingview-chart";
@@ -26,6 +26,16 @@ export function ChartContainer({
 }: ChartContainerProps) {
   const cleanSymbol = normalizeStockSymbol(symbol);
   const [activeInterval, setActiveInterval] = useState(timeframe || "1D");
+  const [activeChartType, setActiveChartType] = useState<"area" | "candle">(chartType || "candle");
+
+  useEffect(() => {
+    if (timeframe) setActiveInterval(timeframe);
+  }, [timeframe]);
+
+  useEffect(() => {
+    if (chartType) setActiveChartType(chartType);
+  }, [chartType]);
+
   const intervals = [
     { label: "1m", value: "1m" },
     { label: "5m", value: "5m" },
@@ -88,22 +98,52 @@ export function ChartContainer({
           </div>
         </div>
 
-        {/* Timeframe Selectors */}
-        <div className="flex items-center gap-1 bg-slate-100 p-1 rounded-xl border border-slate-200/70">
-          {intervals.map((intvl) => (
+        {/* Timeframe & Chart Type Selectors */}
+        <div className="flex items-center gap-2">
+          <div className="flex items-center gap-1 bg-slate-100 p-1 rounded-xl border border-slate-200/70">
             <button
-              key={intvl.value}
-              onClick={() => setActiveInterval(intvl.value)}
+              type="button"
+              onClick={() => setActiveChartType("candle")}
               className={cn(
-                "px-2.5 py-1 text-xs font-medium rounded-lg transition-all select-none",
-                activeInterval === intvl.value
+                "px-2 py-1 text-xs font-medium rounded-lg transition-all select-none",
+                activeChartType === "candle"
                   ? "bg-white text-indigo-600 shadow-xs font-semibold"
-                  : "text-slate-600 hover:text-slate-900 hover:bg-slate-200/60"
+                  : "text-slate-600 hover:text-slate-900"
               )}
             >
-              {intvl.label}
+              Candle
             </button>
-          ))}
+            <button
+              type="button"
+              onClick={() => setActiveChartType("area")}
+              className={cn(
+                "px-2 py-1 text-xs font-medium rounded-lg transition-all select-none",
+                activeChartType === "area"
+                  ? "bg-white text-indigo-600 shadow-xs font-semibold"
+                  : "text-slate-600 hover:text-slate-900"
+              )}
+            >
+              Area
+            </button>
+          </div>
+
+          <div className="flex items-center gap-1 bg-slate-100 p-1 rounded-xl border border-slate-200/70 overflow-x-auto max-w-full">
+            {intervals.map((intvl) => (
+              <button
+                type="button"
+                key={intvl.value}
+                onClick={() => setActiveInterval(intvl.value)}
+                className={cn(
+                  "px-2.5 py-1 text-xs font-medium rounded-lg transition-all select-none",
+                  activeInterval === intvl.value
+                    ? "bg-white text-indigo-600 shadow-xs font-semibold"
+                    : "text-slate-600 hover:text-slate-900 hover:bg-slate-200/60"
+                )}
+              >
+                {intvl.label}
+              </button>
+            ))}
+          </div>
         </div>
       </div>
 
@@ -112,6 +152,7 @@ export function ChartContainer({
         <TradingViewChart
           symbol={cleanSymbol}
           interval={activeInterval}
+          chartType={activeChartType}
           height={height}
         />
       </div>

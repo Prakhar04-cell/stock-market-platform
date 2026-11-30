@@ -2,10 +2,15 @@ package com.bullrun.security;
 
 import org.springframework.boot.SpringApplication;
 import org.springframework.boot.autoconfigure.SpringBootApplication;
+import org.springframework.boot.autoconfigure.security.servlet.UserDetailsServiceAutoConfiguration;
 import org.springframework.boot.context.properties.ConfigurationPropertiesScan;
 import org.springframework.scheduling.annotation.EnableAsync;
 
-@SpringBootApplication
+/**
+ * Entry point for the BullRun Java Security &amp; Analytics Microservice.
+ * Configured as a stateless JWT resource server without default in-memory user credentials.
+ */
+@SpringBootApplication(exclude = { UserDetailsServiceAutoConfiguration.class })
 @EnableAsync
 @ConfigurationPropertiesScan
 public class BullrunSecurityApplication {

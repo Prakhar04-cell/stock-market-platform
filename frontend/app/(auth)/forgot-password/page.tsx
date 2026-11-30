@@ -75,10 +75,11 @@ export default function ForgotPasswordPage() {
                 </div>
               )}
 
-              <Link href="/login" className="block pt-3">
-                <Button variant="outline" size="sm" className="w-full border-[#E5E7EB] text-[#111827] hover:bg-[#F8FAFC] rounded-[8px] font-medium">
-                  Return to Sign In
-                </Button>
+              <Link
+                href="/login"
+                className="mt-3 inline-flex w-full items-center justify-center rounded-[8px] border border-[#E5E7EB] px-3 py-2 text-xs font-medium text-[#111827] hover:bg-[#F8FAFC] transition-colors"
+              >
+                Return to Sign In
               </Link>
             </div>
           ) : (

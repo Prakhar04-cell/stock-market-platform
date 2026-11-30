@@ -57,11 +57,10 @@ export default function RegisterPage() {
         const res = await apiRequest(
           `/api/v1/auth/google/url?redirect_uri=${encodeURIComponent(redirectUri)}&state=${encodeURIComponent(state)}`
         );
-        if (res?.url) {
-          window.location.href = res.url;
-        } else {
-          throw new Error("Unable to obtain Google sign-up authorization URL.");
+        if (res?.configured === false || !res?.url) {
+          throw new Error("Google sign-up is not configured in this environment. Please register with email.");
         }
+        window.location.href = res.url;
       }
     } catch (err: any) {
       setIsGoogleLoading(false);

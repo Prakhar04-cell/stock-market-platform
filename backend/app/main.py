@@ -354,8 +354,8 @@ async def proxy_to_java_service(request: Request, path: str):
     if request.url.query:
         target_url = f"{target_url}?{request.url.query}"
 
-    headers = dict(request.headers)
-    headers.pop("host", None)
+    excluded_req = {"host", "origin", "content-length", "connection", "transfer-encoding"}
+    headers = {k: v for k, v in request.headers.items() if k.lower() not in excluded_req}
 
     body = await request.body()
     try:

@@ -1,6 +1,6 @@
 "use client";
 
-import React from "react";
+import React, { useState } from "react";
 import { formatINR, formatStockPrice } from "@/lib/formatters";
 
 interface MobileOrderRowProps {
@@ -14,6 +14,7 @@ interface MobileOrderRowProps {
   price?: number;
   avgExecutionPrice?: number;
   status: string;
+  rejectionReason?: string | null;
   createdAt: string;
   onCancel?: (id: string) => void;
   onModify?: (id: string) => void;
@@ -31,11 +32,13 @@ export function MobileOrderRow({
   price,
   avgExecutionPrice,
   status,
+  rejectionReason,
   createdAt,
   onCancel,
   onModify,
   isCancelling,
 }: MobileOrderRowProps) {
+  const [showRejectionDetails, setShowRejectionDetails] = useState(false);
   const isBuy = side.toUpperCase() === "BUY";
   const stUpper = status.toUpperCase();
 
@@ -141,13 +144,17 @@ export function MobileOrderRow({
             Trigger: Good Till Cancelled
           </span>
           <div className="flex gap-space-sm">
+            {onModify && (
+              <button
+                type="button"
+                onClick={() => onModify(id)}
+                className="px-3 py-1 rounded-lg bg-surface-container text-on-surface font-label-md text-body-sm hover:bg-surface-container-high transition-colors"
+              >
+                Modify
+              </button>
+            )}
             <button
-              onClick={() => onModify?.(id)}
-              className="px-3 py-1 rounded-lg bg-surface-container text-on-surface font-label-md text-body-sm hover:bg-surface-container-high transition-colors"
-            >
-              Modify
-            </button>
-            <button
+              type="button"
               disabled={isCancelling}
               onClick={() => onCancel?.(id)}
               className="px-3 py-1 rounded-lg bg-error-container text-on-error-container font-label-md text-body-sm hover:opacity-90 active:scale-95 transition-all disabled:opacity-50"
@@ -160,7 +167,7 @@ export function MobileOrderRow({
 
       {isFilled && (
         <div className="flex items-center justify-between pt-1 border-t border-surface-container text-body-sm">
-          <span className="text-outline text-[11px]">Executed via NSE Exchange</span>
+          <span className="text-outline text-[11px]">Executed via Paper Engine</span>
           <span className="text-secondary font-label-md text-[11px] font-bold">
             Filled 100%
           </span>
@@ -170,18 +177,29 @@ export function MobileOrderRow({
       {isCancelled && (
         <div className="flex items-center justify-between pt-1 border-t border-surface-container text-body-sm">
           <span className="text-outline text-[11px]">Cancelled by User</span>
-          <span className="text-outline text-[11px]">Expired session</span>
+          <span className="text-outline text-[11px]">Closed</span>
         </div>
       )}
 
       {isRejected && (
-        <div className="flex items-center justify-between pt-1 border-t border-surface-container text-body-sm">
-          <span className="text-error text-[11px] truncate max-w-[200px]">
-            Reason: Insufficient margin balance
-          </span>
-          <span className="text-primary font-label-md text-[11px] cursor-pointer">
-            Details
-          </span>
+        <div className="flex flex-col gap-1 pt-1 border-t border-surface-container text-body-sm">
+          <div className="flex items-center justify-between">
+            <span className="text-error text-[11px] truncate max-w-[200px]">
+              Reason: {rejectionReason || "Order validation rejected"}
+            </span>
+            <button
+              type="button"
+              onClick={() => setShowRejectionDetails((prev) => !prev)}
+              className="text-primary font-label-md text-[11px] hover:underline"
+            >
+              {showRejectionDetails ? "Hide" : "Details"}
+            </button>
+          </div>
+          {showRejectionDetails && (
+            <p className="text-[11px] text-on-surface-variant bg-error-container/30 rounded p-2">
+              {rejectionReason || "Rejected by simulated risk engine. Check available virtual cash or holdings."}
+            </p>
+          )}
         </div>
       )}
     </div>

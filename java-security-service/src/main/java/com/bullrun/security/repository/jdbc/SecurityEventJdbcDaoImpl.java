@@ -9,27 +9,41 @@ import org.slf4j.LoggerFactory;
 import org.springframework.stereotype.Repository;
 
 import javax.sql.DataSource;
-import java.sql.*;
+import java.sql.Connection;
+import java.sql.PreparedStatement;
+import java.sql.ResultSet;
+import java.sql.SQLException;
+import java.sql.Timestamp;
 import java.time.Instant;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Objects;
 import java.util.Optional;
 import java.util.UUID;
 
 /**
- * Concrete implementation of SecurityEventJdbcDao using direct JDBC (PART E).
- * Utilizes PreparedStatement and try-with-resources to guarantee safe query parameterization,
- * prevent SQL injection, and enforce strict database resource cleanup.
+ * Concrete implementation of {@link SecurityEventJdbcDao} using direct JDBC.
+ * Utilizes {@link PreparedStatement} and try-with-resources to guarantee safe query
+ * parameterization, prevent SQL injection, and enforce strict resource cleanup.
  */
 @Repository
 public class SecurityEventJdbcDaoImpl implements SecurityEventJdbcDao {
 
     private static final Logger log = LoggerFactory.getLogger(SecurityEventJdbcDaoImpl.class);
 
+    private static final int MAX_ID_LEN = 36;
+    private static final int MAX_USER_ID_LEN = 36;
+    private static final int MAX_ENDPOINT_LEN = 255;
+    private static final int MAX_METHOD_LEN = 10;
+    private static final int MAX_STATUS_LEN = 30;
+    private static final int MAX_REASON_LEN = 500;
+    private static final int MAX_IP_LEN = 50;
+    private static final int MAX_UA_LEN = 255;
+
     private final DataSource dataSource;
 
     public SecurityEventJdbcDaoImpl(DataSource dataSource) {
-        this.dataSource = dataSource;
+        this.dataSource = Objects.requireNonNull(dataSource, "DataSource must not be null");
     }
 
     @Override
@@ -55,17 +69,17 @@ public class SecurityEventJdbcDaoImpl implements SecurityEventJdbcDao {
         try (Connection conn = dataSource.getConnection();
              PreparedStatement stmt = conn.prepareStatement(sql)) {
 
-            stmt.setString(1, event.getId());
-            stmt.setString(2, event.getUserId());
+            stmt.setString(1, truncate(event.getId().trim(), MAX_ID_LEN));
+            stmt.setString(2, truncate(event.getUserId(), MAX_USER_ID_LEN));
             stmt.setString(3, event.getEventType() != null ? event.getEventType().name() : SecurityEventType.SUSPICIOUS_REQUEST.name());
-            stmt.setString(4, event.getEndpoint() != null ? event.getEndpoint() : "/unknown");
-            stmt.setString(5, event.getHttpMethod() != null ? event.getHttpMethod() : "GET");
-            stmt.setString(6, event.getStatus() != null ? event.getStatus() : "PROCESSED");
+            stmt.setString(4, truncate(nonBlankOrDefault(event.getEndpoint(), "/unknown"), MAX_ENDPOINT_LEN));
+            stmt.setString(5, truncate(nonBlankOrDefault(event.getHttpMethod(), "GET"), MAX_METHOD_LEN));
+            stmt.setString(6, truncate(nonBlankOrDefault(event.getStatus(), "PROCESSED"), MAX_STATUS_LEN));
             stmt.setTimestamp(7, Timestamp.from(event.getTimestamp()));
             stmt.setString(8, event.getSeverity() != null ? event.getSeverity().name() : EventSeverity.LOW.name());
-            stmt.setString(9, event.getReason());
-            stmt.setString(10, event.getIpAddress());
-            stmt.setString(11, event.getUserAgent());
+            stmt.setString(9, truncate(event.getReason(), MAX_REASON_LEN));
+            stmt.setString(10, truncate(event.getIpAddress(), MAX_IP_LEN));
+            stmt.setString(11, truncate(event.getUserAgent(), MAX_UA_LEN));
             stmt.setString(12, event.getMetadata());
 
             int affectedRows = stmt.executeUpdate();
@@ -77,8 +91,8 @@ public class SecurityEventJdbcDaoImpl implements SecurityEventJdbcDao {
             return event;
 
         } catch (SQLException e) {
-            log.error("JDBC execution failed on INSERT operation: {}", e.getMessage());
-            throw new DatabaseOperationException("Database insertion error: " + e.getMessage(), e);
+            log.error("JDBC execution failed on INSERT operation: {}", e.getMessage(), e);
+            throw new DatabaseOperationException("Database insertion failed", e);
         }
     }
 
@@ -98,7 +112,7 @@ public class SecurityEventJdbcDaoImpl implements SecurityEventJdbcDao {
         try (Connection conn = dataSource.getConnection();
              PreparedStatement stmt = conn.prepareStatement(sql)) {
 
-            stmt.setString(1, id);
+            stmt.setString(1, id.trim());
 
             try (ResultSet rs = stmt.executeQuery()) {
                 if (rs.next()) {
@@ -108,8 +122,8 @@ public class SecurityEventJdbcDaoImpl implements SecurityEventJdbcDao {
             return Optional.empty();
 
         } catch (SQLException e) {
-            log.error("JDBC execution failed on SELECT findById: {}", e.getMessage());
-            throw new DatabaseOperationException("Database query error: " + e.getMessage(), e);
+            log.error("JDBC execution failed on SELECT findById: {}", e.getMessage(), e);
+            throw new DatabaseOperationException("Database lookup failed", e);
         }
     }
 
@@ -142,8 +156,8 @@ public class SecurityEventJdbcDaoImpl implements SecurityEventJdbcDao {
             return results;
 
         } catch (SQLException e) {
-            log.error("JDBC execution failed on SELECT findAll: {}", e.getMessage());
-            throw new DatabaseOperationException("Database query error: " + e.getMessage(), e);
+            log.error("JDBC execution failed on SELECT findAll: {}", e.getMessage(), e);
+            throw new DatabaseOperationException("Database query failed", e);
         }
     }
 
@@ -180,14 +194,14 @@ public class SecurityEventJdbcDaoImpl implements SecurityEventJdbcDao {
             return results;
 
         } catch (SQLException e) {
-            log.error("JDBC execution failed on SELECT findByEventType: {}", e.getMessage());
-            throw new DatabaseOperationException("Database query error: " + e.getMessage(), e);
+            log.error("JDBC execution failed on SELECT findByEventType: {}", e.getMessage(), e);
+            throw new DatabaseOperationException("Database filter query failed", e);
         }
     }
 
     @Override
     public boolean updateStatus(String id, String newStatus, String reason) {
-        if (id == null || id.isBlank()) {
+        if (id == null || id.isBlank() || newStatus == null || newStatus.isBlank()) {
             return false;
         }
 
@@ -200,16 +214,16 @@ public class SecurityEventJdbcDaoImpl implements SecurityEventJdbcDao {
         try (Connection conn = dataSource.getConnection();
              PreparedStatement stmt = conn.prepareStatement(sql)) {
 
-            stmt.setString(1, newStatus != null ? newStatus : "RESOLVED");
-            stmt.setString(2, reason != null ? reason : "Status updated via JDBC DAO");
-            stmt.setString(3, id);
+            stmt.setString(1, truncate(newStatus.trim(), MAX_STATUS_LEN));
+            stmt.setString(2, truncate(nonBlankOrDefault(reason, "Status updated via JDBC DAO"), MAX_REASON_LEN));
+            stmt.setString(3, id.trim());
 
             int rowsUpdated = stmt.executeUpdate();
             return rowsUpdated > 0;
 
         } catch (SQLException e) {
-            log.error("JDBC execution failed on UPDATE status: {}", e.getMessage());
-            throw new DatabaseOperationException("Database update error: " + e.getMessage(), e);
+            log.error("JDBC execution failed on UPDATE status: {}", e.getMessage(), e);
+            throw new DatabaseOperationException("Database update failed", e);
         }
     }
 
@@ -224,13 +238,13 @@ public class SecurityEventJdbcDaoImpl implements SecurityEventJdbcDao {
         try (Connection conn = dataSource.getConnection();
              PreparedStatement stmt = conn.prepareStatement(sql)) {
 
-            stmt.setString(1, id);
+            stmt.setString(1, id.trim());
             int rowsDeleted = stmt.executeUpdate();
             return rowsDeleted > 0;
 
         } catch (SQLException e) {
-            log.error("JDBC execution failed on DELETE: {}", e.getMessage());
-            throw new DatabaseOperationException("Database delete error: " + e.getMessage(), e);
+            log.error("JDBC execution failed on DELETE: {}", e.getMessage(), e);
+            throw new DatabaseOperationException("Database delete failed", e);
         }
     }
 
@@ -248,8 +262,8 @@ public class SecurityEventJdbcDaoImpl implements SecurityEventJdbcDao {
             return 0L;
 
         } catch (SQLException e) {
-            log.error("JDBC execution failed on aggregate COUNT: {}", e.getMessage());
-            throw new DatabaseOperationException("Database aggregation error: " + e.getMessage(), e);
+            log.error("JDBC execution failed on aggregate COUNT: {}", e.getMessage(), e);
+            throw new DatabaseOperationException("Database aggregation failed", e);
         }
     }
 
@@ -274,8 +288,8 @@ public class SecurityEventJdbcDaoImpl implements SecurityEventJdbcDao {
             return 0L;
 
         } catch (SQLException e) {
-            log.error("JDBC execution failed on aggregate countBySeverity: {}", e.getMessage());
-            throw new DatabaseOperationException("Database aggregation error: " + e.getMessage(), e);
+            log.error("JDBC execution failed on aggregate countBySeverity: {}", e.getMessage(), e);
+            throw new DatabaseOperationException("Database severity aggregation failed", e);
         }
     }
 
@@ -317,5 +331,16 @@ public class SecurityEventJdbcDaoImpl implements SecurityEventJdbcDao {
         event.setMetadata(rs.getString("metadata"));
 
         return event;
+    }
+
+    private String nonBlankOrDefault(String value, String fallback) {
+        return (value == null || value.isBlank()) ? fallback : value.trim();
+    }
+
+    private String truncate(String value, int maxLength) {
+        if (value == null) {
+            return null;
+        }
+        return value.length() <= maxLength ? value : value.substring(0, maxLength);
     }
 }
