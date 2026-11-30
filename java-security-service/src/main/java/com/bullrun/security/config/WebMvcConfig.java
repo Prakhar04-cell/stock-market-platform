@@ -6,19 +6,22 @@ import org.springframework.lang.NonNull;
 import org.springframework.web.servlet.config.annotation.CorsRegistry;
 import org.springframework.web.servlet.config.annotation.WebMvcConfigurer;
 
+import java.util.Objects;
+
 /**
  * Web MVC configuration reading permitted CORS origins from environment configuration.
  */
 @Configuration
 public class WebMvcConfig implements WebMvcConfigurer {
 
+    @NonNull
     private final String[] allowedOrigins;
 
     public WebMvcConfig(
         @Value("${bullrun.cors.allowed-origins:http://localhost:3000,http://127.0.0.1:3000,http://localhost:8000}")
-        String[] allowedOrigins
+        @NonNull String[] allowedOrigins
     ) {
-        this.allowedOrigins = allowedOrigins;
+        this.allowedOrigins = Objects.requireNonNull(allowedOrigins, "allowedOrigins must not be null");
     }
 
     @Override

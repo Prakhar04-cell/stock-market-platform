@@ -123,8 +123,10 @@ public class PnLCalculator {
                     ? o.getFilledQuantity()
                     : o.getQuantity();
                 if (buyPrice != null && filledQty != null && filledQty.compareTo(BigDecimal.ZERO) > 0) {
-                    buyCostSumByStock.merge(o.getStockId(), buyPrice.multiply(filledQty), BigDecimal::add);
-                    buyQtySumByStock.merge(o.getStockId(), filledQty, BigDecimal::add);
+                    BigDecimal prevCost = buyCostSumByStock.getOrDefault(o.getStockId(), BigDecimal.ZERO);
+                    buyCostSumByStock.put(o.getStockId(), prevCost.add(buyPrice.multiply(filledQty)));
+                    BigDecimal prevQty = buyQtySumByStock.getOrDefault(o.getStockId(), BigDecimal.ZERO);
+                    buyQtySumByStock.put(o.getStockId(), prevQty.add(filledQty));
                 }
             }
         }

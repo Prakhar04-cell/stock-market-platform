@@ -17,19 +17,20 @@ import org.springframework.boot.test.autoconfigure.web.servlet.AutoConfigureMock
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.boot.test.mock.mockito.MockBean;
 import org.springframework.data.domain.PageImpl;
-import org.springframework.http.MediaType;
+import org.springframework.lang.NonNull;
 import org.springframework.security.authentication.UsernamePasswordAuthenticationToken;
 import org.springframework.security.core.context.SecurityContextHolder;
 import org.springframework.security.test.context.support.WithMockUser;
 import org.springframework.test.context.ActiveProfiles;
 import org.springframework.test.web.servlet.MockMvc;
+import org.springframework.test.web.servlet.MvcResult;
 
 import java.math.BigDecimal;
 import java.time.Instant;
 import java.util.List;
 
-import static org.hamcrest.Matchers.not;
-import static org.hamcrest.Matchers.containsString;
+import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.Mockito.when;
 import static org.springframework.security.test.web.servlet.request.SecurityMockMvcRequestPostProcessors.authentication;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.*;
@@ -50,6 +51,12 @@ class ControllerIntegrationAndValidationTest {
     @MockBean
     private PortfolioAnalyticsService portfolioAnalyticsService;
 
+    @SuppressWarnings("null")
+    @NonNull
+    private static <T> T nn(T value) {
+        return value;
+    }
+
     @AfterEach
     void clearSecurityContext() {
         SecurityContextHolder.clearContext();
@@ -60,7 +67,7 @@ class ControllerIntegrationAndValidationTest {
     @DisplayName("Validation: Missing required fields in SecurityEventRequest returns 400 VALIDATION_ERROR")
     void testInvalidSecurityEventPayloadReturns400() throws Exception {
         mockMvc.perform(post("/api/java/security/events")
-                .contentType(MediaType.APPLICATION_JSON)
+                .contentType("application/json")
                 .content("{\"endpoint\":\"\"}"))
             .andExpect(status().isBadRequest())
             .andExpect(jsonPath("$.error").value("VALIDATION_ERROR"))
@@ -72,7 +79,7 @@ class ControllerIntegrationAndValidationTest {
     @DisplayName("Malformed JSON payload returns 400 MALFORMED_REQUEST instead of 500")
     void testMalformedJsonReturns400() throws Exception {
         mockMvc.perform(post("/api/java/security/events")
-                .contentType(MediaType.APPLICATION_JSON)
+                .contentType("application/json")
                 .content("{bad json"))
             .andExpect(status().isBadRequest())
             .andExpect(jsonPath("$.error").value("MALFORMED_REQUEST"));
@@ -103,9 +110,9 @@ class ControllerIntegrationAndValidationTest {
         UserPrincipal trader = new UserPrincipal("trader-1", "trader@bullrun.in", "TRADER");
 
         mockMvc.perform(delete("/api/java/demo/jdbc/events/some-id")
-                .with(authentication(
+                .with(nn(authentication(
                     new UsernamePasswordAuthenticationToken(trader, null, trader.getAuthorities())
-                )))
+                ))))
             .andExpect(status().isForbidden());
     }
 
@@ -123,14 +130,15 @@ class ControllerIntegrationAndValidationTest {
         item.setEndpoint("/api/java/security/summary");
 
         when(securityAuditService.getEvents(0, 100, null))
-            .thenReturn(new PageImpl<>(List.of(item)));
+            .thenReturn(new PageImpl<>(nn(List.of(item))));
 
-        mockMvc.perform(get("/api/java/security/events/export"))
+        MvcResult result = mockMvc.perform(get("/api/java/security/events/export"))
             .andExpect(status().isOk())
             .andExpect(header().exists("X-Audit-Integrity-SHA256"))
             .andExpect(header().string("X-Export-Row-Count", "1"))
             .andExpect(content().contentType("text/csv;charset=UTF-8"))
-            .andExpect(content().string(containsString("evt-100,2026-11-28T00:00:00Z")));
+            .andReturn();
+        assertTrue(result.getResponse().getContentAsString().contains("evt-100,2026-11-28T00:00:00Z"));
     }
 
     @Test
@@ -157,14 +165,15 @@ class ControllerIntegrationAndValidationTest {
 
         when(portfolioAnalyticsService.getPortfolioAnalytics("usr-csv-1")).thenReturn(summary);
 
-        mockMvc.perform(get("/api/java/portfolio/me/export")
-                .with(authentication(
+        MvcResult result = mockMvc.perform(get("/api/java/portfolio/me/export")
+                .with(nn(authentication(
                     new UsernamePasswordAuthenticationToken(owner, null, owner.getAuthorities())
-                )))
+                ))))
             .andExpect(status().isOk())
             .andExpect(header().exists("X-Portfolio-Integrity-SHA256"))
             .andExpect(header().string("X-Export-Row-Count", "1"))
-            .andExpect(content().string(containsString("usr-csv-1,TCS,TCS Ltd")));
+            .andReturn();
+        assertTrue(result.getResponse().getContentAsString().contains("usr-csv-1,TCS,TCS Ltd"));
     }
 
     @Test
@@ -174,9 +183,10 @@ class ControllerIntegrationAndValidationTest {
         when(securityAuditService.getSecuritySummary())
             .thenThrow(new DatabaseOperationException("SELECT * FROM secret_table WHERE token='xyz' failed"));
 
-        mockMvc.perform(get("/api/java/security/summary"))
+        MvcResult result = mockMvc.perform(get("/api/java/security/summary"))
             .andExpect(status().isInternalServerError())
             .andExpect(jsonPath("$.error").value("DATABASE_OPERATION_ERROR"))
-            .andExpect(jsonPath("$.message", not(containsString("secret_table"))));
+            .andReturn();
+        assertFalse(result.getResponse().getContentAsString().contains("secret_table"));
     }
 }
