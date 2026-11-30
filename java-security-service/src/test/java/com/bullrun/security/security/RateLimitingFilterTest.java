@@ -8,6 +8,7 @@ import jakarta.servlet.FilterChain;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 import org.slf4j.MDC;
+import org.springframework.lang.NonNull;
 import org.springframework.mock.web.MockHttpServletRequest;
 import org.springframework.mock.web.MockHttpServletResponse;
 
@@ -18,12 +19,18 @@ import static org.mockito.Mockito.*;
 @DisplayName("RateLimitingFilter & RequestCorrelationFilter Tests")
 class RateLimitingFilterTest {
 
+    @SuppressWarnings("null")
+    @NonNull
+    private static SecurityEvent anySecurityEvent() {
+        return any(SecurityEvent.class);
+    }
+
     @Test
     @DisplayName("Exceeding rate limit returns 429 JSON with Retry-After and survives repository logging errors")
     void testRateLimitingFilterReturns429AndHandlesRepoFailure() throws Exception {
         RateLimiterService limiterService = new RateLimiterService(true, 10, 1, 5);
         SecurityEventRepository eventRepo = mock(SecurityEventRepository.class);
-        when(eventRepo.save(any(SecurityEvent.class))).thenThrow(new RuntimeException("Simulated DB down"));
+        when(eventRepo.save(anySecurityEvent())).thenThrow(new RuntimeException("Simulated DB down"));
 
         ObjectMapper mapper = new ObjectMapper();
         mapper.registerModule(new JavaTimeModule());
